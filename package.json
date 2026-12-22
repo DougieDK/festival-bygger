@@ -1,12 +1,13 @@
 {
   "name": "festival-bygger",
-  "version": "1.0.0",
+  "version": "1.0.1",
+  "author": "DougieDK",
   "description": "Festival Bygger — Et isometrisk SimCity-inspireret PC-spil til børn, hvor du bygger din egen udendørs festival som tekniker!",
   "main": "electron/main.js",
   "scripts": {
     "start": "electron .",
-    "build:win": "electron-builder --win",
-    "build:win-portable": "electron-builder --win portable"
+    "build:win": "electron-builder --win --publish never",
+    "build:win-portable": "electron-builder --win portable --publish never"
   },
   "dependencies": {
     "pixi.js": "^8.9.2"
@@ -37,15 +38,18 @@
           "arch": ["x64"]
         }
       ],
-      "icon": "assets/icon.ico",
-      "artifactName": "Festival-Bygger-${version}-${target}.${ext}"
+      "icon": "assets/icon.ico"
     },
     "nsis": {
+      "artifactName": "Festival-Bygger-Setup-${version}.${ext}",
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "shortcutName": "Festival Bygger"
+    },
+    "portable": {
+      "artifactName": "Festival-Bygger-Portable-${version}.${ext}"
     }
   }
 }
