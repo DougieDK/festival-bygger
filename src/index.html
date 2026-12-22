@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="da">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Festival Bygger — PC Edition</title>
+  <link rel="icon" href="../assets/icon.png" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div id="app-shell">
+    <!-- TOP BAR -->
+    <header class="top-bar">
+      <div class="brand-group">
+        <div class="brand-logo" aria-hidden="true">🎪</div>
+        <div class="brand-text">
+          <h1>FESTIVAL BYGGER</h1>
+          <span id="festival-name-label">Min Sommerfestival • Fri Byg</span>
+        </div>
+      </div>
+
+      <div class="stats-strip" aria-label="Festival-status">
+        <div class="stat-chip" title="Gæster på pladsen">👥 <span id="stat-guests">0</span></div>
+        <div class="stat-chip" title="Glade gæster">😀 <span id="stat-happy">95%</span></div>
+        <div class="stat-chip" title="Ren festivalplads">✨ <span id="stat-clean">100%</span></div>
+        <div class="stat-chip" title="Scener med strøm">⚡ <span id="stat-power">0</span></div>
+      </div>
+
+      <div class="action-strip">
+        <button id="btn-daynight" class="btn btn-amber" type="button" title="Skift mellem Dag og Aften (Showtime)">☀️ DAG</button>
+        <button id="btn-fireworks" class="btn btn-pink" type="button" title="Affyr fyrværkeri over pladsen!">🎆 FYRVÆRKERI</button>
+        <button id="btn-sweeper" class="btn btn-green" type="button" title="Send fejebilen ud på pladsen!">🧹 FEJEBIL</button>
+        <button id="btn-save-menu" class="btn btn-sky" type="button" title="Gem, indlæs eller prøv eksempel-festival">💾 FESTIVALER</button>
+        <button id="btn-voice" class="btn btn-icon btn-sky" type="button" title="Dansk stemme til/fra">🗣️</button>
+        <button id="btn-music" class="btn btn-icon btn-amber" type="button" title="Musik til/fra">🎵</button>
+        <button id="btn-sound" class="btn btn-icon btn-green" type="button" title="Alt lyd til/fra">🔊</button>
+        <button id="btn-fullscreen" class="btn btn-icon btn-slate" type="button" title="Fuld skærm (F11)">⛶</button>
+      </div>
+    </header>
+
+    <!-- ISOMETRIC WORLD VIEWPORT -->
+    <main class="viewport-wrap">
+      <div id="pixi-mount"></div>
+
+      <!-- Left Quick Tools -->
+      <aside class="left-tools" aria-label="Værktøjer">
+        <button id="tool-select" class="side-btn active" type="button" title="Vælg / Klik på scener & ting (Esc)">👆</button>
+        <button id="tool-rotate" class="side-btn" type="button" title="Drej bygning (R)">🔄</button>
+        <button id="tool-bulldoze" class="side-btn danger" type="button" title="Bulldozer / Fjern (B eller Delete)">🚜</button>
+        <div class="side-divider"></div>
+        <button id="cam-zoom-in" class="side-btn" type="button" title="Zoom ind">➕</button>
+        <button id="cam-zoom-out" class="side-btn" type="button" title="Zoom ud">➖</button>
+        <button id="cam-center" class="side-btn" type="button" title="Centrer kortet">🎯</button>
+      </aside>
+
+      <!-- Floating Hint / Active Tool Banner -->
+      <div id="hint-banner" class="hint-banner">
+        <span id="hint-icon">👷</span>
+        <span id="hint-text">Vælg en bygning forneden — eller klik på en scene for at styre den!</span>
+      </div>
+
+      <!-- PC Controls Legend -->
+      <div class="controls-help">
+        🖱️ Venstreklik/træk: Byg • Højreklik/WASD: Flyt kamera • Hjul: Zoom • <b>R</b>: Drej • <b>B</b>: Bulldozer
+      </div>
+    </main>
+
+    <!-- BOTTOM SIMCITY BUILD DOCK -->
+    <footer class="bottom-dock">
+      <div id="cat-tabs" class="cat-tabs"></div>
+      <div id="item-palette" class="item-palette"></div>
+    </footer>
+
+    <!-- WELCOME SPLASH MODAL -->
+    <div id="welcome-modal" class="modal-overlay">
+      <div class="modal-card welcome-card">
+        <div class="welcome-hero">🎪</div>
+        <h2 style="margin:0 0 6px; font-size:32px; color:#fcd34d; font-weight:900;">FESTIVAL BYGGER!</h2>
+        <p style="margin:0; font-size:15px; color:#cbd5e1; font-weight:700;">
+          Byg din helt egen udendørs festival i isometrisk SimCity-stil! Sæt scener op, træk strøm- og lydkabler, byg sluser, pariserhjul og fyrværkeri — helt frit!
+        </p>
+        <div class="welcome-actions">
+          <button id="btn-start-empty" class="btn btn-green welcome-btn" type="button">
+            🌱 BYG FRA BUNDEN
+          </button>
+          <button id="btn-start-sample" class="btn btn-amber welcome-btn" type="button">
+            🏟️ PRØV EKSEMPEL-FESTIVAL
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- STAGE WORKSHOP MODAL (Kombi Stage Inspector & Soundcheck!) -->
+    <div id="stage-modal" class="modal-overlay hidden">
+      <div class="modal-card">
+        <div class="modal-head">
+          <h2 id="ws-stage-title">🏟️ HOVEDSCENE — TEKNIKER-PANEL</h2>
+          <button id="btn-close-stage" class="btn btn-slate" type="button">✖ LUK</button>
+        </div>
+
+        <div id="ws-status-row" class="ws-status-row"></div>
+
+        <!-- Truss Hoist -->
+        <div class="ws-section">
+          <div class="ws-title">
+            <span>🏗️ KRAN & LOFT-TRUSS</span>
+            <span id="ws-hoist-pct">100%</span>
+          </div>
+          <div class="hoist-row">
+            <div class="hoist-meter"><div id="ws-hoist-fill" class="hoist-fill" style="width:100%"></div></div>
+            <button id="btn-ws-hoist" class="btn btn-amber" type="button">⬆️ HEJS OP</button>
+            <button id="btn-ws-lower" class="btn btn-slate" type="button">⬇️</button>
+          </div>
+        </div>
+
+        <!-- Stage Gear Toggles -->
+        <div class="ws-section">
+          <div class="ws-title"><span>🔧 SCENE-UDSTYR</span></div>
+          <div id="ws-gear-grid" class="ws-grid-4"></div>
+        </div>
+
+        <!-- Music Genre Selector -->
+        <div class="ws-section">
+          <div class="ws-title"><span>🎵 VÆLG MUSIK TIL SCENEN</span></div>
+          <div id="ws-genre-grid" class="ws-grid-4"></div>
+        </div>
+
+        <!-- Light & Video Screen Selector -->
+        <div class="ws-section">
+          <div class="ws-title"><span>💡 LYS-SHOW & 📺 VIDEOSKÆRM</span></div>
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+            <div id="ws-light-grid" style="display:grid; grid-template-columns:1fr 1fr; gap:6px;"></div>
+            <div id="ws-screen-grid" style="display:grid; grid-template-columns:1fr 1fr; gap:6px;"></div>
+          </div>
+        </div>
+
+        <!-- 3-Stem Studio Soundcheck Mixer -->
+        <div class="ws-section">
+          <div class="ws-title">
+            <span>🎚️ LYDPRØVE (TEST RIGTIGE INSTRUMENTER!)</span>
+            <button id="btn-ws-soundcheck" class="btn btn-green" type="button">▶️ START LYDPRØVE</button>
+          </div>
+          <div id="ws-stem-grid" class="stem-grid hidden">
+            <div class="stem-col">
+              <div style="font-size:24px;">🥁</div>
+              <div style="font-weight:900; font-size:13px;">Trommer</div>
+              <input id="stem-drums" type="range" min="0" max="100" value="75" />
+            </div>
+            <div class="stem-col">
+              <div style="font-size:24px;">🎸</div>
+              <div style="font-weight:900; font-size:13px;">Bas</div>
+              <input id="stem-bass" type="range" min="0" max="100" value="75" />
+            </div>
+            <div class="stem-col">
+              <div style="font-size:24px;">🎹</div>
+              <div style="font-weight:900; font-size:13px;">Melodi & Guitar</div>
+              <input id="stem-melody" type="range" min="0" max="100" value="75" />
+            </div>
+          </div>
+        </div>
+
+        <!-- Live Stage FX -->
+        <div style="display:flex; flex-wrap:wrap; gap:10px; justify-content:center; padding-top:4px;">
+          <button id="btn-ws-confetti" class="btn btn-amber" type="button">🎊 AFFYR KONFETTI!</button>
+          <button id="btn-ws-smoke" class="btn btn-sky" type="button">💨 RØG & FLAMMER!</button>
+          <button id="btn-ws-firework" class="btn btn-pink" type="button">🎆 FYRVÆRKERI!</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- SAVE / LOAD & SETTINGS MODAL -->
+    <div id="save-modal" class="modal-overlay hidden">
+      <div class="modal-card" style="max-width:560px;">
+        <div class="modal-head">
+          <h2>💾 MINE FESTIVALER</h2>
+          <button id="btn-close-save" class="btn btn-slate" type="button">✖ LUK</button>
+        </div>
+
+        <div class="save-input-row">
+          <input id="save-name-input" type="text" value="Min Sommerfestival" maxlength="36" placeholder="Navn på din festival..." />
+          <button id="btn-do-save" class="btn btn-green" type="button">💾 GEM NU</button>
+        </div>
+
+        <div class="ws-section">
+          <div class="ws-title"><span>📂 GEMTE FESTIVALER</span></div>
+          <div id="save-list" class="save-list"></div>
+        </div>
+
+        <div style="display:flex; flex-wrap:wrap; gap:8px; justify-content:space-between; margin-top:10px;">
+          <button id="btn-new-empty" class="btn btn-slate" type="button">🌱 NY TOM MARK</button>
+          <button id="btn-load-sample" class="btn btn-amber" type="button">🏟️ EKSEMPEL-FESTIVAL</button>
+          <button id="btn-open-voices" class="btn btn-sky" type="button">🎙️ EGNE STEMMER</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./game/main.js"></script>
+</body>
+</html>
