@@ -193,6 +193,54 @@ export class FestivalWorld {
     return this.getBuildingById(t.buildingId);
   }
 
+  /**
+   * Returns true if a festival guest is allowed to walk on tile (gx, gy).
+   * Blocks water, highway, all solid buildings (stages, barriers, fences, tents, etc.),
+   * AND the sterile security pit between a stage and its front Mojo barriers!
+   */
+  isWalkableForGuest(gx, gy) {
+    const t = this.getTile(gx, gy);
+    if (!t) return false;
+    if (t.ground === 'highway' || t.ground === 'water') return false;
+    if (t.pitBlocked) return false;
+    if (t.buildingId !== null) {
+      const b = this.getBuildingById(t.buildingId);
+      // Only the walk-through entrance checkpoint archway is walkable!
+      return b && b.type === 'checkpoint';
+    }
+    return true;
+  }
+
+  recomputeSecurityPits() {
+    for (const t of this.tiles) t.pitBlocked = false;
+    const barriers = this.buildings.filter(b => b.type === 'barrier');
+    if (barriers.length === 0) return;
+
+    for (const st of this.buildings) {
+      if (!CATALOG[st.type].isStage) continue;
+      // Find barriers positioned in front of this stage (below gy+h within 3 tiles, overlapping stage X range ±1)
+      const frontBars = barriers.filter(bar =>
+        bar.gx >= st.gx - 1 && bar.gx <= st.gx + st.w &&
+        bar.gy >= st.gy + st.h && bar.gy <= st.gy + st.h + 3
+      );
+      if (frontBars.length > 0) {
+        const maxBarY = Math.max(...frontBars.map(b => b.gy));
+        const minBarX = Math.min(...frontBars.map(b => b.gx));
+        const maxBarX = Math.max(...frontBars.map(b => b.gx));
+        // Mark every tile between the stage front edge and the barrier row as sterile security pit!
+        for (let py = st.gy + st.h; py <= maxBarY; py++) {
+          for (let px = Math.max(st.gx, minBarX); px <= Math.min(st.gx + st.w - 1, maxBarX); px++) {
+            const pt = this.getTile(px, py);
+            if (pt) pt.pitBlocked = true;
+          }
+        }
+        st.barrierLineY = maxBarY;
+      } else {
+        st.barrierLineY = null;
+      }
+    }
+  }
+
   recomputeNetworks() {
     const prevPowered = new Set(this.buildings.filter(b => b.powered).map(b => b.id));
     const prevSignaled = new Set(this.buildings.filter(b => b.signaled).map(b => b.id));
@@ -327,7 +375,7 @@ export class FestivalWorld {
       }
     }
 
-    // ---- 3. MOJO BARRIER CHECK ----
+    // ---- 3. MOJO BARRIER CHECK & STERILE PIT EXCLUSION ----
     const barriers = this.buildings.filter(b => b.type === 'barrier');
     for (const b of this.buildings) {
       if (!CATALOG[b.type].isStage) continue;
@@ -335,6 +383,7 @@ export class FestivalWorld {
       const cy = b.gy + b.h / 2;
       b.hasBarrierFront = barriers.some(bar => Math.hypot(bar.gx + 0.5 - cx, bar.gy + 0.5 - cy) <= Math.max(b.w, b.h) + 2.3);
     }
+    this.recomputeSecurityPits();
 
     return { newlyPowered, newlySignaled };
   }

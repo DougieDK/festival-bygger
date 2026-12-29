@@ -30,7 +30,6 @@ const hintTextEl = document.getElementById('hint-text');
 const festNameEl = document.getElementById('festival-name-label');
 const statGuestsEl = document.getElementById('stat-guests');
 const statHappyEl = document.getElementById('stat-happy');
-const statCleanEl = document.getElementById('stat-clean');
 const statPowerEl = document.getElementById('stat-power');
 const compassLabelEl = document.getElementById('compass-label');
 const welcomeModal = document.getElementById('welcome-modal');
@@ -169,6 +168,10 @@ function applyToolAt(gx, gy, isDragBatch = false) {
 
   const res = world.placeItem(activeTool, gx, gy, activeRot);
   if (!res.placed) return;
+
+  if (res.kind === 'building') {
+    sim.ejectGuestsFromBlockedTiles();
+  }
 
   if (res.kind === 'cable') audio.playCableZap();
   else audio.playPlace(def.w > 1 || def.h > 1);
@@ -616,7 +619,6 @@ document.getElementById('btn-daynight').onclick = (e) => {
 };
 
 document.getElementById('btn-fireworks').onclick = () => { audio.ensureContext(); sim.launchAllFireworks(); };
-document.getElementById('btn-sweeper').onclick = () => { audio.ensureContext(); sim.dispatchSweeper(); };
 document.getElementById('btn-guide').onclick = () => guideModal.classList.remove('hidden');
 document.getElementById('btn-close-guide').onclick = () => guideModal.classList.add('hidden');
 
@@ -732,7 +734,6 @@ function tick(now) {
     uiTimer = 0;
     statGuestsEl.textContent = sim.guests.length;
     statHappyEl.textContent = `${sim.happiness}%`;
-    statCleanEl.textContent = `${sim.cleanliness}%`;
     statPowerEl.textContent = world.buildings.filter(b => CATALOG[b.type].isStage && b.powered).length;
   }
 

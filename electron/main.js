@@ -22,8 +22,8 @@ function getCustomVoiceDir() {
         '==============================================',
         'Hvis du vil indtale dine egne sjove stemmeklip til din søn,',
         'kan du lægge .mp3 eller .wav filer her med samme navn som i spillet, f.eks.:',
-        '  welcome.mp3, stage_placed.mp3, power_on.mp3, fireworks.mp3,',
-        '  sweeper.mp3, soundcheck_ok.mp3, showtime.mp3, bulldozer.mp3',
+        '  welcome.mp3, stage_main.mp3, power_on.mp3, fireworks.mp3,',
+        '  soundcheck_ok.mp3, barriers.mp3, ferris.mp3, night_mode.mp3',
         '',
         'Spillet bruger automatisk dine filer herfra, hvis de findes!'
       ].join('\n'),
