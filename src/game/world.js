@@ -315,62 +315,122 @@ export class FestivalWorld {
       if (hasPower && !prevPowered.has(b.id)) newlyPowered.push(b);
     }
 
-    // ---- 2. SIGNAL BFS ----
-    const sigQ = [];
-    const enqueueSig = (gx, gy) => {
-      const t = this.getTile(gx, gy);
-      if (!t || t.signaled) return;
-      t.signaled = true;
-      sigQ.push(t);
-    };
-
+    // ---- 2. SIGNAL BFS (FOH & Powered Stages -> Blue Lydkabler -> Speakers, Screens, Light Towers & Stage FOH-Boost!) ----
     for (const b of this.buildings) {
-      const def = CATALOG[b.type];
-      if (def.providesSignal && b.powered) {
-        for (let dy = -1; dy < b.h + 1; dy++) {
-          for (let dx = -1; dx < b.w + 1; dx++) {
-            const nt = this.getTile(b.gx + dx, b.gy + dy);
-            if (!nt) continue;
-            if ((dx >= 0 && dx < b.w && dy >= 0 && dy < b.h) || nt.signalCable) {
-              enqueueSig(nt.gx, nt.gy);
-            }
-          }
-        }
-      }
+      b.signaled = false;
+      b.linkedStageId = null;
+      b.hasFohSignal = false;
     }
 
-    while (sigQ.length > 0) {
-      const cur = sigQ.shift();
-      if (cur.buildingId !== null) {
-        const b = this.getBuildingById(cur.buildingId);
-        if (b) {
-          for (let dy = 0; dy < b.h; dy++) {
-            for (let dx = 0; dx < b.w; dx++) {
-              enqueueSig(b.gx + dx, b.gy + dy);
+    const isSignalNodeBuilding = (b) => {
+      if (!b) return false;
+      const d = CATALOG[b.type];
+      return !!(d.providesSignal || d.isStage || d.needsSignal || b.type === 'light_tower');
+    };
+
+    const S = this.size;
+    const visited = new Uint8Array(S * S);
+
+    // Find connected components of signal_cable tiles and signal-capable buildings
+    for (let sy = 0; sy < S; sy++) {
+      for (let sx = 0; sx < S; sx++) {
+        const startIdx = sy * S + sx;
+        if (visited[startIdx]) continue;
+        const startTile = this.tiles[startIdx];
+        const startBld = startTile.buildingId !== null ? this.getBuildingById(startTile.buildingId) : null;
+        if (!startTile.signalCable && !isSignalNodeBuilding(startBld)) continue;
+
+        const compTiles = [];
+        const compBuildings = new Map();
+        const q = [startTile];
+        visited[startIdx] = 1;
+
+        while (q.length > 0) {
+          const cur = q.shift();
+          compTiles.push(cur);
+
+          if (cur.buildingId !== null) {
+            const b = this.getBuildingById(cur.buildingId);
+            if (isSignalNodeBuilding(b) && !compBuildings.has(b.id)) {
+              compBuildings.set(b.id, b);
+              // Include all footprint tiles of this building
+              for (let dy = 0; dy < b.h; dy++) {
+                for (let dx = 0; dx < b.w; dx++) {
+                  const ft = this.getTile(b.gx + dx, b.gy + dy);
+                  if (ft && !visited[ft.gy * S + ft.gx]) {
+                    visited[ft.gy * S + ft.gx] = 1;
+                    q.push(ft);
+                  }
+                }
+              }
+            }
+          }
+
+          for (const [dx, dy] of dirs) {
+            const nt = this.getTile(cur.gx + dx, cur.gy + dy);
+            if (!nt || visited[nt.gy * S + nt.gx]) continue;
+            const nb = nt.buildingId !== null ? this.getBuildingById(nt.buildingId) : null;
+            const curHasBld = cur.buildingId !== null && isSignalNodeBuilding(this.getBuildingById(cur.buildingId));
+            // Connect cable <-> cable, cable <-> signal building, or adjacent FOH/stage <-> signal building
+            if (
+              nt.signalCable ||
+              (cur.signalCable && isSignalNodeBuilding(nb)) ||
+              (curHasBld && nt.signalCable)
+            ) {
+              visited[nt.gy * S + nt.gx] = 1;
+              q.push(nt);
             }
           }
         }
-      }
-      for (const [dx, dy] of dirs) {
-        const nt = this.getTile(cur.gx + dx, cur.gy + dy);
-        if (!nt || nt.signaled) continue;
-        if (nt.signalCable || (cur.signalCable && nt.buildingId !== null)) {
-          enqueueSig(nt.gx, nt.gy);
+
+        // Check what powered signal sources exist inside this blue-cable component
+        const poweredStages = [];
+        let hasPoweredFoh = false;
+        for (const b of compBuildings.values()) {
+          const d = CATALOG[b.type];
+          if (d.providesSignal && b.powered) hasPoweredFoh = true;
+          if (d.isStage && b.powered) poweredStages.push(b);
+        }
+
+        const activeSignal = hasPoweredFoh || poweredStages.length > 0;
+        if (!activeSignal) continue;
+
+        for (const t of compTiles) {
+          if (t.signalCable) t.signaled = true;
+        }
+
+        for (const b of compBuildings.values()) {
+          const d = CATALOG[b.type];
+          b.hasFohSignal = hasPoweredFoh;
+
+          if (poweredStages.length > 0) {
+            // Link to nearest powered stage inside this exact blue-cable network!
+            const bcx = b.gx + b.w * 0.5;
+            const bcy = b.gy + b.h * 0.5;
+            let best = poweredStages[0], bestD = Infinity;
+            for (const st of poweredStages) {
+              const dist = Math.hypot((st.gx + st.w * 0.5) - bcx, (st.gy + st.h * 0.5) - bcy);
+              if (dist < bestD) { bestD = dist; best = st; }
+            }
+            b.linkedStageId = best.id;
+          }
+
+          if (d.isStage) {
+            // Stages get FOH PRO LYD-BOOST when connected to a powered FOH tower!
+            b.signaled = hasPoweredFoh;
+          } else if (d.providesSignal) {
+            b.signaled = b.powered;
+          } else if (d.needsSignal || b.type === 'light_tower') {
+            b.signaled = true;
+          }
         }
       }
     }
 
     const newlySignaled = [];
     for (const b of this.buildings) {
-      let hasSig = false;
-      for (let dy = 0; dy < b.h && !hasSig; dy++) {
-        for (let dx = 0; dx < b.w && !hasSig; dx++) {
-          const t = this.getTile(b.gx + dx, b.gy + dy);
-          if (t && t.signaled) hasSig = true;
-        }
-      }
-      b.signaled = hasSig;
-      if (hasSig && !prevSignaled.has(b.id) && CATALOG[b.type].isStage) {
+      const d = CATALOG[b.type];
+      if (b.signaled && !prevSignaled.has(b.id) && (d.isStage || d.needsSignal)) {
         newlySignaled.push(b);
       }
     }
@@ -390,7 +450,7 @@ export class FestivalWorld {
 
   /**
    * Two crystal-clear visual examples (mini starter festival & giant summer festival)
-   * so a 6-year-old immediately sees how Generator -> Cable -> Stage -> Barriers work!
+   * so a 6-year-old immediately sees how Generator -> Power -> Stage -> Blue Signal -> Speakers/Screens work!
    */
   loadSampleFestival(variant = 'big') {
     this.resetEmpty();
@@ -403,11 +463,16 @@ export class FestivalWorld {
       const st = this.placeItem('stage_tent', 13, 6, 0, true);
       if (st.building) st.building.stageConfig.genre = 'pop';
       for (let x = 13; x <= 15; x++) this.placeItem('barrier', x, 9, 0, true);
+      this.placeItem('speakers', 16, 8, 0, true);
       this.placeItem('backstage', 8, 5, 0, true);
       this.placeItem('generator', 11, 6, 0, true);
-      for (let x = 5; x <= 14; x++) this.placeItem('power_cable', x, 12, 0, true);
+      for (let x = 5; x <= 16; x++) this.placeItem('power_cable', x, 12, 0, true);
       for (let y = 6; y <= 13; y++) this.placeItem('power_cable', 11, y, 0, true);
+      for (let y = 8; y <= 12; y++) this.placeItem('power_cable', 16, y, 0, true);
       this.placeItem('power_cable', 5, 13, 0, true);
+      // Blue audio cable connecting Stage -> Line-Array Speaker Tower!
+      this.placeItem('signal_cable', 15, 7, 0, true);
+      this.placeItem('signal_cable', 16, 7, 0, true);
       this.placeItem('waste', 10, 14, 0, true);
       this.placeItem('food', 14, 15, 0, true);
       for (let y = 12; y <= 15; y++) this.placeItem('power_cable', 14, y, 0, true);
@@ -416,7 +481,7 @@ export class FestivalWorld {
       return;
     }
 
-    // Giant showcase festival — 100% powered!
+    // Giant showcase festival — 100% powered AND signal-wired!
     this.festivalName = 'Kæmpe Sommerfestival';
     for (let x = 2; x <= 22; x++) {
       this.placeItem('path', x, 13, 0, true);
@@ -457,19 +522,21 @@ export class FestivalWorld {
     this.placeItem('generator', 17, 16, 0, true);
     this.placeItem('foh', 14, 11, 0, true);
 
-    // Complete connected power & signal network!
+    // Complete connected POWER (yellow) network
     for (let x = 9; x <= 19; x++) this.placeItem('power_cable', x, 6, 0, true);
-    for (let y = 6; y <= 14; y++) {
-      this.placeItem('power_cable', 14, y, 0, true);
-      this.placeItem('signal_cable', 15, y, 0, true);
-    }
+    for (let y = 6; y <= 14; y++) this.placeItem('power_cable', 14, y, 0, true);
     for (let x = 5; x <= 14; x++) this.placeItem('power_cable', x, 12, 0, true);
     this.placeItem('power_cable', 5, 13, 0, true);
     for (let x = 10; x <= 19; x++) this.placeItem('power_cable', x, 10, 0, true);
     for (let y = 13; y <= 19; y++) this.placeItem('power_cable', 18, y, 0, true);
-    for (let x = 14; x <= 20; x++) this.placeItem('signal_cable', x, 18, 0, true);
     for (let x = 8; x <= 18; x++) this.placeItem('power_cable', x, 19, 0, true);
     for (let y = 16; y <= 19; y++) this.placeItem('power_cable', 13, y, 0, true);
+
+    // Complete connected SIGNAL (blue Lydkabel) network: FOH <-> Main Stage <-> Screens <-> Line-Arrays <-> Light Towers <-> Tent Stage!
+    for (let y = 6; y <= 18; y++) this.placeItem('signal_cable', 15, y, 0, true);
+    for (let x = 11; x <= 18; x++) this.placeItem('signal_cable', x, 6, 0, true); // Stage <-> both side Storskærme!
+    for (let x = 10; x <= 19; x++) this.placeItem('signal_cable', x, 10, 0, true); // FOH <-> both Line-Arrays & Light Towers!
+    for (let x = 15; x <= 20; x++) this.placeItem('signal_cable', x, 18, 0, true); // FOH <-> Tent Stage!
 
     this.placeItem('ferris', 6, 18, 0, true);
     this.placeItem('food', 13, 16, 0, true);

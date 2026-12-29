@@ -141,6 +141,33 @@ export class IsometricRenderer {
     this.cam.y = h * 0.52 - center.y * this.cam.zoom;
   }
 
+  /**
+   * Frame a selected stage cleanly in the visible left/center area so the right-side drawer never covers it!
+   */
+  focusStageForDrawer(stage) {
+    const w = this.mountEl.clientWidth || 1280;
+    const h = this.mountEl.clientHeight || 760;
+    const p = this.gridToIso(stage.gx + stage.w * 0.5, stage.gy + stage.h * 0.5);
+    this.cam.zoom = Math.max(this.cam.zoom, 1.05);
+    const targetScreenX = Math.max(200, (w - 336) * 0.5);
+    const targetScreenY = h * 0.55;
+    this.cam.x = targetScreenX - p.x * this.cam.zoom;
+    this.cam.y = targetScreenY - p.y * this.cam.zoom;
+  }
+
+  /**
+   * Sort an array of multi-part building sub-objects back-to-front in current rotated view-space!
+   * Each entry needs { gx, gy, w, h, draw }.
+   */
+  sortSubParts(parts) {
+    const enriched = parts.map(p => {
+      const r = this.viewBoundsRect(p.gx, p.gy, p.w, p.h);
+      return { ...p, ...r, depth: (r.vx0 + r.vx1 + r.vy0 + r.vy1) * 0.5 };
+    });
+    enriched.sort((a, b) => a.depth - b.depth);
+    return enriched;
+  }
+
   gridToIso(gx, gy) {
     const { vx, vy } = this.toViewGrid(gx, gy);
     return this.vIso(vx, vy);
@@ -270,29 +297,31 @@ export class IsometricRenderer {
   }
 
   /**
-   * Find the stage a standalone LED Screen Tower should sync its video visuals & color palette with!
+   * Find the stage a standalone LED Screen or Light Tower is linked to via blue Lydkabel!
    */
   findSyncedStage(b) {
+    if (b.linkedStageId) {
+      const linked = this.world.getBuildingById(b.linkedStageId);
+      if (linked && CATALOG[linked.type]?.isStage && linked.stageConfig) return linked;
+    }
+    if (!b.signaled) return null;
     const cx = b.gx + b.w * 0.5;
     const cy = b.gy + b.h * 0.5;
     let bestPowered = null, bestPDist = Infinity;
-    let bestAny = null, bestADist = Infinity;
-
     for (const s of this.world.buildings) {
-      if (!CATALOG[s.type]?.isStage || !s.stageConfig) continue;
+      if (!CATALOG[s.type]?.isStage || !s.stageConfig || !s.powered) continue;
       const d = Math.hypot((s.gx + s.w * 0.5) - cx, (s.gy + s.h * 0.5) - cy);
-      if (d < bestADist) { bestADist = d; bestAny = s; }
-      if (s.powered && d < bestPDist) { bestPDist = d; bestPowered = s; }
+      if (d < bestPDist) { bestPDist = d; bestPowered = s; }
     }
-    return bestPowered || bestAny;
+    return bestPowered;
   }
 
   /**
    * True perspective-projected isometric LED wall renderer!
    * Draws bezel + live animated vector graphics STRICTLY INSIDE the quad [pA..pB] x [zBot..zTop]
-   * at ANY map rotation and ANY zoom level — zero floating labels or clipped bars!
+   * at ANY map rotation and ANY zoom level. Shows SMPTE color test bars when powered without signal!
    */
-  drawLedQuad(g, pA, pB, zBot, zTop, powered, screenMode, palette, t, beat, night) {
+  drawLedQuad(g, pA, pB, zBot, zTop, powered, screenMode, palette, t, beat, night, hasSignal = true) {
     // Always orient left-to-right on screen so graphics never mirror or invert on rotation
     const L = pA.x <= pB.x ? pA : pB;
     const R = pA.x <= pB.x ? pB : pA;
@@ -326,13 +355,29 @@ export class IsometricRenderer {
 
     if (!powered) {
       g.poly([i0.x, i0.y, i1.x, i1.y, i2.x, i2.y, i3.x, i3.y]).fill(0x111827);
-      // Subtle unpowered LED tile module seams
       for (const u of [0.34, 0.66]) {
         const a = pt(u, 0.07), b = pt(u, 0.93);
         g.moveTo(a.x, a.y).lineTo(b.x, b.y).stroke({ color: 0x1f2937, width: 1 });
       }
       const mL = pt(0.05, 0.5), mR = pt(0.95, 0.5);
       g.moveTo(mL.x, mL.y).lineTo(mR.x, mR.y).stroke({ color: 0x1f2937, width: 1 });
+      return;
+    }
+
+    // Powered, but waiting for blue Lydkabel signal -> TV SMPTE Color Test Bars!
+    if (!hasSignal) {
+      const testCols = [0xe2e8f0, 0xfacc15, 0x22d3ee, 0x4ade80, 0xe879f9, 0xef4444, 0x2563eb];
+      const nBars = testCols.length;
+      for (let i = 0; i < nBars; i++) {
+        const u0 = 0.05 + (i / nBars) * 0.9;
+        const u1 = 0.05 + ((i + 1) / nBars) * 0.9;
+        drawPolyUV([[u0, 0.24], [u1, 0.24], [u1, 0.92], [u0, 0.92]], testCols[i], 0.88);
+      }
+      drawPolyUV([[0.05, 0.08], [0.95, 0.08], [0.95, 0.24], [0.05, 0.24]], 0x0f172a, 0.95);
+      // Blinking blue waiting-for-signal dot
+      const blink = 0.4 + 0.6 * Math.abs(Math.sin(t * 4));
+      const dot = pt(0.5, 0.16);
+      g.circle(dot.x, dot.y, 2.5).fill({ color: 0x38bdf8, alpha: blink });
       return;
     }
 
@@ -702,6 +747,9 @@ export class IsometricRenderer {
             }
           }
           if (!hasNbr) g.circle(c.x + 3, c.y + 1, 3.2).fill(col);
+          if (tile.signaled && ((gx + gy + Math.floor(t * 7)) % 4 === 0)) {
+            g.circle(c.x + 3, c.y + 1, 2.7).fill(0xe0f2fe);
+          }
         }
       }
     }
@@ -914,7 +962,7 @@ export class IsometricRenderer {
         this.drawGenerator(b, t);
         break;
       case 'speakers':
-        this.drawSpeakerTower(b, t);
+        this.drawSpeakerTower(b, night, t);
         break;
       case 'screen':
         this.drawScreenTower(b, night, t);
@@ -957,9 +1005,14 @@ export class IsometricRenderer {
     // Visual Icon Hints (zero reading required!)
     if (def.needsPower && !b.powered) {
       const bob = Math.sin(t * 5.5 + b.id) * 5;
-      const topZ = def.isStage ? 98 : b.type === 'ferris' ? 120 : 58;
+      const topZ = def.isStage ? 98 : b.type === 'ferris' ? 120 : 62;
       g.circle(center.x, center.y - topZ + bob, 14).fill(0x0f172a).stroke({ color: 0xfacc15, width: 2.5 });
       this.getLabel('⚡', center.x, center.y - topZ + bob, 0xfacc15, 16);
+    } else if (def.needsSignal && b.powered && !b.signaled) {
+      const bob = Math.sin(t * 5 + b.id) * 4.5;
+      const topZ = b.type === 'screen' ? 68 : 66;
+      g.circle(center.x, center.y - topZ + bob, 13.5).fill(0x0f172a).stroke({ color: 0x38bdf8, width: 2.5 });
+      this.getLabel('🔵', center.x, center.y - topZ + bob, 0x38bdf8, 14);
     } else if (def.isStage && b.powered && !b.hasBarrierFront) {
       const bob = Math.sin(t * 4 + b.id) * 4;
       g.circle(center.x + 28, center.y - 90 + bob, 12).fill(0x0f172a).stroke({ color: 0xf97316, width: 2 });
@@ -968,53 +1021,60 @@ export class IsometricRenderer {
   }
 
   /**
-   * Authentic Detailed Festival Coach Bus (highway & backstage)
+   * Highway coach bus wrapper
    */
   drawCoachBus(cx, cy, bodyCol, night, verticalHighway = true) {
+    const w = verticalHighway ? 0.84 : 1.72;
+    const h = verticalHighway ? 2.12 : 0.84;
+    this.drawCoachBusRect(cx - w / 2, cy - h / 2, w, h, bodyCol, night, verticalHighway, true);
+  }
+
+  /**
+   * Rotation-safe Authentic Festival Coach Bus (exact rect [gx..gx+w] x [gy..gy+h])!
+   * Draws camera-facing wheels, panoramic windows, and distinguishes true Front (windshield + headlights)
+   * from true Rear (engine vents + red taillights) across all 4 map rotations!
+   */
+  drawCoachBusRect(gx, gy, w, h, bodyCol, night, vertical = true, isHighway = false) {
     const g = this.worldGfx;
-    const w = verticalHighway ? 0.84 : 1.58;
-    const h = verticalHighway ? 2.12 : 0.86;
-    const gx = cx - w / 2;
-    const gy = cy - h / 2;
+    const cx = gx + w * 0.5;
+    const cy = gy + h * 0.5;
 
     // Grounded contact shadow
-    this.drawContactShadow(g, gx - 0.04, gy - 0.04, w + 0.08, h + 0.08, 4, 4, 0.3);
+    this.drawContactShadow(g, gx - 0.03, gy - 0.03, w + 0.06, h + 0.06, 4, 4, 0.28);
 
-    // Rubber tires + chrome alloy hubs
-    const wheelOffsets = verticalHighway
-      ? [[0.14, 0.42], [0.14, 1.66], [0.7, 0.42], [0.7, 1.66]]
-      : [[0.36, 0.14], [1.24, 0.14], [0.36, 0.72], [1.24, 0.72]];
-    for (const [wx, wy] of wheelOffsets) {
-      const wp = this.gridToIso(gx + wx, gy + wy);
-      g.circle(wp.x, wp.y - 2.5, 5.6).fill(0x090d16).stroke({ color: 0x334155, width: 1.2 });
-      g.circle(wp.x, wp.y - 2.5, 2.5).fill(0xe2e8f0);
-      g.circle(wp.x, wp.y - 2.5, 1.0).fill(0x475569);
-    }
-
-    // Chassis lower bumper skirt + painted main body + crisp festival stripe
+    // Lower bumper skirt + painted main body + crisp festival racing stripe
     const lightTop = lerpHex(bodyCol, 0xffffff, 0.2);
     const darkSide = lerpHex(bodyCol, 0x0f172a, 0.22);
     const darkerSide = lerpHex(bodyCol, 0x0f172a, 0.38);
-    this.isoBox(g, gx, gy, w, h, 4, 0x1e293b, 0x0f172a, 0x1e293b, 3, null);
-    const box = this.isoBox(g, gx, gy, w, h, 15, lightTop, bodyCol, darkSide, 7, 0x0f172a);
-    this.isoBox(g, gx - 0.01, gy - 0.01, w + 0.02, h + 0.02, 2.4, 0xffffff, 0xfef08a, 0xfacc15, 11, null);
+    this.isoBox(g, gx, gy, w, h, 3.8, 0x1e293b, 0x0f172a, 0x1e293b, 3, null);
+    const box = this.isoBox(g, gx, gy, w, h, 14.5, lightTop, bodyCol, darkSide, 6.8, 0x0f172a);
+    this.isoBox(g, gx - 0.01, gy - 0.01, w + 0.02, h + 0.02, 2.3, 0xffffff, 0xfef08a, 0xfacc15, 10.8, null);
 
     // Beveled white fiberglass roof + twin rooftop HVAC pods
-    this.isoBox(g, gx + 0.07, gy + 0.07, w - 0.14, h - 0.14, 3, 0xf8fafc, 0xe2e8f0, 0xcbd5e1, 22, 0x64748b);
-    if (verticalHighway) {
-      this.isoBox(g, gx + 0.2, gy + 0.44, 0.44, 0.38, 2.8, 0xffffff, 0xcbd5e1, 0x94a3b8, 25, 0x64748b);
-      this.isoBox(g, gx + 0.2, gy + 1.24, 0.44, 0.38, 2.8, 0xffffff, 0xcbd5e1, 0x94a3b8, 25, 0x64748b);
+    this.isoBox(g, gx + 0.07, gy + 0.07, w - 0.14, h - 0.14, 2.8, 0xf8fafc, 0xe2e8f0, 0xcbd5e1, 21.3, 0x64748b);
+    if (vertical) {
+      this.isoBox(g, gx + w * 0.24, gy + h * 0.2, w * 0.52, h * 0.2, 2.6, 0xffffff, 0xcbd5e1, 0x94a3b8, 24.1, 0x64748b);
+      this.isoBox(g, gx + w * 0.24, gy + h * 0.58, w * 0.52, h * 0.2, 2.6, 0xffffff, 0xcbd5e1, 0x94a3b8, 24.1, 0x64748b);
     } else {
-      this.isoBox(g, gx + 0.34, gy + 0.2, 0.38, 0.44, 2.8, 0xffffff, 0xcbd5e1, 0x94a3b8, 25, 0x64748b);
-      this.isoBox(g, gx + 0.92, gy + 0.2, 0.38, 0.44, 2.8, 0xffffff, 0xcbd5e1, 0x94a3b8, 25, 0x64748b);
+      this.isoBox(g, gx + w * 0.2, gy + h * 0.24, w * 0.2, h * 0.52, 2.6, 0xffffff, 0xcbd5e1, 0x94a3b8, 24.1, 0x64748b);
+      this.isoBox(g, gx + w * 0.58, gy + h * 0.24, w * 0.2, h * 0.52, 2.6, 0xffffff, 0xcbd5e1, 0x94a3b8, 24.1, 0x64748b);
     }
 
-    // Pick the camera-facing long side and front end from the rotation-safe box!
+    // Camera-facing long side and short end
     const longIsLeft = (box.vx1 - box.vx0) >= (box.vy1 - box.vy0);
     const sideA = longIsLeft ? box.b3 : box.b2;
     const sideB = longIsLeft ? box.b2 : box.b1;
-    const frontA = longIsLeft ? box.b2 : box.b3;
-    const frontB = longIsLeft ? box.b1 : box.b2;
+    const endA = longIsLeft ? box.b2 : box.b3;
+    const endB = longIsLeft ? box.b1 : box.b2;
+
+    // Draw visible wheels cleanly in wheel-arches along the camera-facing long side!
+    for (const wu of [0.22, 0.78]) {
+      const wx = lerp(sideA.x, sideB.x, wu);
+      const wy = lerp(sideA.y, sideB.y, wu);
+      g.circle(wx, wy - 3.6, 5.2).fill(0x090d16).stroke({ color: 0x334155, width: 1.2 });
+      g.circle(wx, wy - 3.6, 2.3).fill(0xe2e8f0);
+      g.circle(wx, wy - 3.6, 0.9).fill(0x475569);
+    }
 
     // 5 flush tinted panoramic passenger windows along the visible long side
     const winCol = night > 0.35 ? 0xfef08a : 0x0f2942;
@@ -1024,34 +1084,54 @@ export class IsometricRenderer {
       const u1 = u0 + 0.135;
       const ax = lerp(sideA.x, sideB.x, u0), ay = lerp(sideA.y, sideB.y, u0);
       const bx = lerp(sideA.x, sideB.x, u1), by = lerp(sideA.y, sideB.y, u1);
-      g.poly([ax, ay - 14.5, bx, by - 14.5, bx, by - 21, ax, ay - 21])
+      g.poly([ax, ay - 14.2, bx, by - 14.2, bx, by - 20.4, ax, ay - 20.4])
         .fill(winCol).stroke({ color: darkerSide, width: 1 });
-      // Subtle glass sky reflection
-      g.moveTo(ax + 1, ay - 20).lineTo(ax + 4, ay - 16).stroke({ color: 0xffffff, width: 0.9, alpha: 0.42 });
-      // Underfloor luggage bay seam
+      g.moveTo(ax + 1, ay - 19.5).lineTo(ax + 3.5, ay - 15.5).stroke({ color: 0xffffff, width: 0.9, alpha: 0.42 });
       if (i > 0 && i < 4) {
-        g.moveTo(ax, ay - 7.5).lineTo(ax, ay - 12.5).stroke({ color: 0x0f172a, width: 0.8, alpha: 0.45 });
+        g.moveTo(ax, ay - 7.5).lineTo(ax, ay - 12.2).stroke({ color: 0x0f172a, width: 0.8, alpha: 0.45 });
       }
     }
 
-    // Panoramic front windshield + headlights (on the short visible end)
-    const fx0 = lerp(frontA.x, frontB.x, 0.1), fy0 = lerp(frontA.y, frontB.y, 0.1);
-    const fx1 = lerp(frontA.x, frontB.x, 0.9), fy1 = lerp(frontA.y, frontB.y, 0.9);
-    g.poly([fx0, fy0 - 13.5, fx1, fy1 - 13.5, fx1, fy1 - 21, fx0, fy0 - 21])
-      .fill(0x1e3a5f).stroke({ color: 0x0f172a, width: 1.2 });
-    // Windshield wiper blades
-    g.moveTo(lerp(fx0, fx1, 0.3), lerp(fy0, fy1, 0.3) - 14).lineTo(lerp(fx0, fx1, 0.45), lerp(fy0, fy1, 0.45) - 18)
-      .stroke({ color: 0x0f172a, width: 1 });
-    // Twin headlights
-    const hl1 = { x: lerp(fx0, fx1, 0.18), y: lerp(fy0, fy1, 0.18) - 9 };
-    const hl2 = { x: lerp(fx0, fx1, 0.82), y: lerp(fy0, fy1, 0.82) - 9 };
-    g.circle(hl1.x, hl1.y, 2.5).fill(0xfef9c3).stroke({ color: 0xca8a04, width: 0.8 });
-    g.circle(hl2.x, hl2.y, 2.5).fill(0xfef9c3).stroke({ color: 0xca8a04, width: 0.8 });
+    // Check if the camera-facing short end is the bus's TRUE front (+y if vertical, +x if horizontal) or TRUE rear!
+    const trueFrontIso = vertical ? this.gridToIso(cx, gy + h) : this.gridToIso(gx + w, cy);
+    const trueRearIso = vertical ? this.gridToIso(cx, gy) : this.gridToIso(gx, cy);
+    const endMidX = (endA.x + endB.x) * 0.5;
+    const endMidY = (endA.y + endB.y) * 0.5;
+    const showingFront = Math.hypot(endMidX - trueFrontIso.x, endMidY - trueFrontIso.y) <= Math.hypot(endMidX - trueRearIso.x, endMidY - trueRearIso.y);
 
-    if (night > 0.3 && verticalHighway) {
-      const ahead = this.gridToIso(cx, cy + 2.3);
-      this.lightGfx.poly([hl1.x, hl1.y, hl2.x, hl2.y, ahead.x + 15, ahead.y, ahead.x - 15, ahead.y])
-        .fill({ color: 0xfef08a, alpha: 0.22 });
+    const ex0 = lerp(endA.x, endB.x, 0.1), ey0 = lerp(endA.y, endB.y, 0.1);
+    const ex1 = lerp(endA.x, endB.x, 0.9), ey1 = lerp(endA.y, endB.y, 0.9);
+
+    if (showingFront) {
+      // Panoramic front windshield + wipers + warm headlights!
+      g.poly([ex0, ey0 - 13.2, ex1, ey1 - 13.2, ex1, ey1 - 20.4, ex0, ey0 - 20.4])
+        .fill(0x1e3a5f).stroke({ color: 0x0f172a, width: 1.2 });
+      g.moveTo(lerp(ex0, ex1, 0.3), lerp(ey0, ey1, 0.3) - 13.6).lineTo(lerp(ex0, ex1, 0.45), lerp(ey0, ey1, 0.45) - 17.5)
+        .stroke({ color: 0x0f172a, width: 1 });
+      const hl1 = { x: lerp(ex0, ex1, 0.18), y: lerp(ey0, ey1, 0.18) - 8.8 };
+      const hl2 = { x: lerp(ex0, ex1, 0.82), y: lerp(ey0, ey1, 0.82) - 8.8 };
+      g.circle(hl1.x, hl1.y, 2.4).fill(0xfef9c3).stroke({ color: 0xca8a04, width: 0.8 });
+      g.circle(hl2.x, hl2.y, 2.4).fill(0xfef9c3).stroke({ color: 0xca8a04, width: 0.8 });
+
+      if (night > 0.3 && isHighway) {
+        const ahead = this.gridToIso(cx, cy + 2.3);
+        this.lightGfx.poly([hl1.x, hl1.y, hl2.x, hl2.y, ahead.x + 15, ahead.y, ahead.x - 15, ahead.y])
+          .fill({ color: 0xfef08a, alpha: 0.22 });
+      }
+    } else {
+      // Realistic rear engine cooling grill + upper rear window + twin RED taillights!
+      g.poly([ex0, ey0 - 16, ex1, ey1 - 16, ex1, ey1 - 20, ex0, ey0 - 20])
+        .fill(0x0f2942).stroke({ color: 0x0f172a, width: 1 });
+      for (let r = 0; r < 3; r++) {
+        const z = 8.5 + r * 2.0;
+        g.moveTo(lerp(ex0, ex1, 0.22), lerp(ey0, ey1, 0.22) - z)
+          .lineTo(lerp(ex0, ex1, 0.78), lerp(ey0, ey1, 0.78) - z)
+          .stroke({ color: 0x1e293b, width: 1.1 });
+      }
+      const tl1 = { x: lerp(ex0, ex1, 0.14), y: lerp(ey0, ey1, 0.14) - 9.2 };
+      const tl2 = { x: lerp(ex0, ex1, 0.86), y: lerp(ey0, ey1, 0.86) - 9.2 };
+      g.circle(tl1.x, tl1.y, 2.2).fill(0xef4444).stroke({ color: 0x7f1d1d, width: 0.8 });
+      g.circle(tl2.x, tl2.y, 2.2).fill(0xef4444).stroke({ color: 0x7f1d1d, width: 0.8 });
     }
   }
 
@@ -1187,7 +1267,107 @@ export class IsometricRenderer {
   }
 
   /**
-   * Authentic Detailed Festival Stages with In-Frame Isometric LED Backdrop!
+   * Authentic Pro Concert J-Curved ("Banana") Line-Array Speaker Hang!
+   * Draws steel hoist slings, black rigging fly-bar bumper, progressive J-curved trapezoidal enclosures,
+   * aluminum side rigging link pins, front waveguide grills, and curved polyline soundwave arcs when active!
+   */
+  drawLineArrayHang(g, anchorX, anchorY, facingDir, count, boxW, boxH, active, beat, t) {
+    // Twin steel rigging slings up to the truss/jib hook
+    g.moveTo(anchorX, anchorY - 5).lineTo(anchorX - boxW * 0.35, anchorY + 1).stroke({ color: 0xcbd5e1, width: 1.5 });
+    g.moveTo(anchorX, anchorY - 5).lineTo(anchorX + boxW * 0.35, anchorY + 1).stroke({ color: 0x94a3b8, width: 1.5 });
+
+    // Heavy black steel fly-bar / bumper rigging frame
+    const fbW = boxW + 5;
+    g.roundRect(anchorX - fbW * 0.5, anchorY, fbW, 3.6, 1).fill(0x1e293b).stroke({ color: 0x94a3b8, width: 1.1 });
+
+    // Progressive J-curve ("banana" hang): top boxes aim flat out, lower boxes curl backward & steeply down!
+    let curX = anchorX;
+    let curY = anchorY + 4.4;
+    let prevLinkX = curX - facingDir * (boxW * 0.36);
+    let prevLinkY = curY;
+
+    for (let k = 0; k < count; k++) {
+      const frac = count > 1 ? k / (count - 1) : 0;
+      const curveAngle = (0.04 + frac * frac * 0.58) * facingDir;
+      const stepDx = -Math.sin(curveAngle) * (boxH + 1.3);
+      const stepDy = Math.cos(curveAngle) * (boxH + 1.25);
+
+      const cosA = Math.cos(curveAngle);
+      const sinA = Math.sin(curveAngle);
+      const hw = (boxW * (1 - frac * 0.14)) * 0.5;
+      const hh = boxH * 0.5;
+
+      // Rotated trapezoid cabinet vertices (slightly narrower rear, proud acoustic front face)
+      const corners = [
+        [-hw, -hh],
+        [hw, -hh * 0.92],
+        [hw * 0.96, hh * 0.92],
+        [-hw * 0.88, hh]
+      ].map(([lx, ly]) => [
+        curX + lx * cosA - ly * sinA,
+        curY + lx * sinA + ly * cosA
+      ]);
+
+      // Dark matte touring cabinet
+      g.poly([
+        corners[0][0], corners[0][1],
+        corners[1][0], corners[1][1],
+        corners[2][0], corners[2][1],
+        corners[3][0], corners[3][1]
+      ]).fill(0x0b1120).stroke({ color: 0x475569, width: 0.95 });
+
+      // Front metallic acoustic waveguide / mesh grille strip on the facing edge
+      const frontTop = facingDir >= 0 ? corners[1] : corners[0];
+      const frontBot = facingDir >= 0 ? corners[2] : corners[3];
+      g.moveTo(frontTop[0], frontTop[1]).lineTo(frontBot[0], frontBot[1])
+        .stroke({ color: active ? 0x38bdf8 : 0x64748b, width: 1.7 });
+
+      // Crisp horizontal dual-driver grill line across cabinet face
+      const midL = [(corners[0][0] + corners[3][0]) * 0.5, (corners[0][1] + corners[3][1]) * 0.5];
+      const midR = [(corners[1][0] + corners[2][0]) * 0.5, (corners[1][1] + corners[2][1]) * 0.5];
+      g.moveTo(midL[0], midL[1]).lineTo(midR[0], midR[1]).stroke({ color: 0x334155, width: 0.8 });
+
+      // Aluminum side rigging link pins connecting each box to the one above
+      const linkX = curX - facingDir * (hw * 0.72);
+      const linkY = curY;
+      if (k > 0) {
+        g.moveTo(prevLinkX, prevLinkY).lineTo(linkX, linkY).stroke({ color: 0xe2e8f0, width: 1.4 });
+      }
+      g.circle(linkX, linkY, 1.1).fill(0xf8fafc);
+      prevLinkX = linkX;
+      prevLinkY = linkY;
+
+      curX += stepDx;
+      curY += stepDy;
+    }
+
+    // Animated directional curved polyline soundwave arcs when powered & connected!
+    if (active) {
+      const waveOriginX = anchorX + facingDir * (boxW * 0.55);
+      const waveOriginY = anchorY + (count * boxH) * 0.52;
+      const baseAngle = facingDir >= 0 ? 0.25 : Math.PI - 0.25;
+      const pulse = (t * 2.6) % 1;
+      for (let w = 0; w < 2; w++) {
+        const phase = (pulse + w * 0.5) % 1;
+        const rad = 7 + phase * (17 + beat * 12);
+        const alpha = (1 - phase) * (0.45 + beat * 0.45);
+        const segs = 8;
+        for (let s = 0; s < segs; s++) {
+          const a0 = baseAngle - 0.55 + (s / segs) * 1.1;
+          const a1 = baseAngle - 0.55 + ((s + 1) / segs) * 1.1;
+          const x0 = waveOriginX + Math.cos(a0) * rad;
+          const y0 = waveOriginY + Math.sin(a0) * rad * 0.72;
+          const x1 = waveOriginX + Math.cos(a1) * rad;
+          const y1 = waveOriginY + Math.sin(a1) * rad * 0.72;
+          this.fxGfx.moveTo(x0, y0).lineTo(x1, y1).stroke({ color: 0x38bdf8, width: 2.0, alpha });
+        }
+      }
+    }
+  }
+
+  /**
+   * Authentic Detailed Festival Stages with In-Frame Isometric LED Backdrop,
+   * Pro J-Curved Line-Array Hangs, and Back-View Rotation Occlusion!
    */
   drawStage(b, night, t) {
     const g = this.worldGfx;
@@ -1196,13 +1376,11 @@ export class IsometricRenderer {
     const isMain = b.type === 'stage_main';
     const isTent = b.type === 'stage_tent';
 
-    // Grounded contact shadow
     this.drawContactShadow(g, b.gx + 0.04, b.gy + 0.04, b.w - 0.08, b.h - 0.08, 10, 8, 0.26);
 
-    // 1. Stage Deck with heavy timber/black rigging base + safety yellow lip + steel stairs
+    // 1. Stage Deck with textured planking, safety yellow lip, steel stairs & monitors
     const deckH = isMain ? 23 : 16;
     this.isoBox(g, b.gx + 0.06, b.gy + 0.06, b.w - 0.12, b.h - 0.12, deckH, 0x333c4d, 0x1e293b, 0x0f172a, 0);
-    // Plank lines across stage floor
     for (let p = 1; p < 4; p++) {
       const fy = b.gy + 0.06 + ((b.h - 0.12) * p) / 4;
       const la = this.gridToIso(b.gx + 0.1, fy);
@@ -1211,45 +1389,50 @@ export class IsometricRenderer {
     }
     this.isoBox(g, b.gx + 0.06, b.gy + 0.06, b.w - 0.12, b.h - 0.12, 2.5, 0xfacc15, 0xeab308, 0xca8a04, deckH - 2.5, null);
 
-    // Steel stage crew access stairs on side
+    // Steel stage crew access stairs
     for (let st = 0; st < 3; st++) {
       this.isoBox(g, b.gx - 0.06 - st * 0.08, b.gy + b.h - 0.72, 0.22, 0.54, deckH - st * 5.5, 0x64748b, 0x334155, 0x1e293b, 0, 0x0f172a);
     }
 
-    // Front floor wedge monitors along front edge
+    // Front floor wedge monitors
     const monCount = isMain ? 4 : 2;
     for (let m = 0; m < monCount; m++) {
       const mx = b.gx + 0.48 + (m + 0.5) * ((b.w - 0.96) / monCount);
       this.isoBox(g, mx - 0.14, b.gy + b.h - 0.34, 0.28, 0.18, 4.5, 0x1e293b, 0x0f172a, 0x334155, deckH);
     }
 
-    // 2. Real X-Braced Aluminum Truss Towers (back 2 first) + black acoustic side scrims
     const maxRoofH = isMain ? 72 : isTent ? 58 : 48;
     const roofZ = deckH + lerp(16, maxRoofH, cfg.trussHoist);
-    this.drawTrussColumn(g, b.gx + 0.18, b.gy + 0.18, deckH, maxRoofH);
-    this.drawTrussColumn(g, b.gx + b.w - 0.18, b.gy + 0.18, deckH, maxRoofH);
 
-    // Dark rear acoustic wind-wall backdrop between back columns
-    const bw1 = this.gridToIso(b.gx + 0.22, b.gy + 0.2);
-    const bw2 = this.gridToIso(b.gx + b.w - 0.22, b.gy + 0.2);
-    g.poly([bw1.x, bw1.y - deckH, bw2.x, bw2.y - deckH, bw2.x, bw2.y - roofZ + 2, bw1.x, bw1.y - roofZ + 2])
-      .fill({ color: 0x0f172a, alpha: 0.78 });
+    // Detect if we are viewing the stage from the front or from behind (e.g. camRot === 2 S view!)
+    const backV = this.toViewGrid(b.gx + b.w * 0.5, b.gy + 0.2);
+    const frontV = this.toViewGrid(b.gx + b.w * 0.5, b.gy + b.h - 0.2);
+    const viewingFromFront = (backV.vx + backV.vy) <= (frontV.vx + frontV.vy);
 
-    // 3. Perspective-Projected In-Frame LED Backdrop Screen!
-    if (cfg.hasScreen) {
-      const sc1 = this.gridToIso(b.gx + 0.36, b.gy + 0.24);
-      const sc2 = this.gridToIso(b.gx + b.w - 0.36, b.gy + 0.24);
-      const scBot = deckH + 7;
-      const scTop = Math.min(roofZ - 6, scBot + (isMain ? 46 : 31));
-      const palette = LIGHT_THEMES[cfg.lightTheme % LIGHT_THEMES.length].colors;
-      if (scTop > scBot + 12) {
-        this.drawLedQuad(g, sc1, sc2, scBot, scTop, b.powered, cfg.screenMode, palette, t, beat, night);
+    const drawBackWallAndScreen = () => {
+      this.drawTrussColumn(g, b.gx + 0.18, b.gy + 0.18, deckH, maxRoofH);
+      this.drawTrussColumn(g, b.gx + b.w - 0.18, b.gy + 0.18, deckH, maxRoofH);
+      const bw1 = this.gridToIso(b.gx + 0.22, b.gy + 0.2);
+      const bw2 = this.gridToIso(b.gx + b.w - 0.22, b.gy + 0.2);
+      g.poly([bw1.x, bw1.y - deckH, bw2.x, bw2.y - deckH, bw2.x, bw2.y - roofZ + 2, bw1.x, bw1.y - roofZ + 2])
+        .fill({ color: 0x0f172a, alpha: viewingFromFront ? 0.8 : 0.94 })
+        .stroke({ color: 0x334155, width: 1.2 });
+
+      // Only show LED face when viewing from front/side; from behind show matte rear truss framing!
+      if (cfg.hasScreen && viewingFromFront) {
+        const sc1 = this.gridToIso(b.gx + 0.36, b.gy + 0.24);
+        const sc2 = this.gridToIso(b.gx + b.w - 0.36, b.gy + 0.24);
+        const scBot = deckH + 7;
+        const scTop = Math.min(roofZ - 6, scBot + (isMain ? 46 : 31));
+        const palette = LIGHT_THEMES[cfg.lightTheme % LIGHT_THEMES.length].colors;
+        if (scTop > scBot + 12) {
+          this.drawLedQuad(g, sc1, sc2, scBot, scTop, b.powered, cfg.screenMode, palette, t, beat, night, true);
+        }
       }
-    }
+    };
 
-    // 4. Band Performing Live on Stage (drum riser + cymbals + mic stand + guitarists!)
-    if (b.powered) {
-      // Drum riser platform
+    const drawBand = () => {
+      if (!b.powered) return;
       this.isoBox(g, b.gx + b.w * 0.37, b.gy + b.h * 0.28, b.w * 0.26, 0.45, 4, 0x1e293b, 0x0f172a, 0x0f172a, deckH);
       const dm = this.gridToIso(b.gx + b.w * 0.5, b.gy + b.h * 0.4);
       g.circle(dm.x, dm.y - deckH - 9, 7.2).fill(0xdc2626).stroke({ color: 0xf8fafc, width: 1.5 });
@@ -1263,7 +1446,6 @@ export class IsometricRenderer {
       band.forEach(([fx, fy, col, role], idx) => {
         const bp = this.gridToIso(b.gx + b.w * fx, b.gy + b.h * fy);
         const hop = Math.abs(Math.sin(t * 7 + idx * 1.1)) * (2.5 + beat * 5.5);
-        // Legs + torso + head
         g.moveTo(bp.x - 2, bp.y - deckH).lineTo(bp.x - 2, bp.y - deckH - 5 - hop).stroke({ color: 0x0f172a, width: 2 });
         g.moveTo(bp.x + 2, bp.y - deckH).lineTo(bp.x + 2, bp.y - deckH - 5 - hop).stroke({ color: 0x0f172a, width: 2 });
         g.roundRect(bp.x - 4.2, bp.y - deckH - 14 - hop, 8.4, 9.5, 2.5).fill(col);
@@ -1275,31 +1457,44 @@ export class IsometricRenderer {
           g.circle(bp.x + 4, bp.y - deckH - 17, 1.8).fill(0x1e293b);
         }
       });
-    }
+    };
 
-    // 5. Front Truss Columns + Curved 5-Cabinet Line-Array Speaker Hangs
-    this.drawTrussColumn(g, b.gx + 0.18, b.gy + b.h - 0.18, deckH, maxRoofH);
-    this.drawTrussColumn(g, b.gx + b.w - 0.18, b.gy + b.h - 0.18, deckH, maxRoofH);
+    const drawFrontTrussAndPA = () => {
+      this.drawTrussColumn(g, b.gx + 0.18, b.gy + b.h - 0.18, deckH, maxRoofH);
+      this.drawTrussColumn(g, b.gx + b.w - 0.18, b.gy + b.h - 0.18, deckH, maxRoofH);
 
-    if (cfg.hasSpeakers) {
-      const spPulse = beat * 2.5;
-      for (const sx of [b.gx + 0.06, b.gx + b.w - 0.48]) {
-        this.isoBox(g, sx, b.gy + b.h - 0.52, 0.42, 0.42, 15, 0x1e293b, 0x0f172a, 0x1e293b, deckH);
-        const sp = this.gridToIso(sx + 0.21, b.gy + b.h - 0.1);
-        g.circle(sp.x, sp.y - deckH - 8, 4.2 + spPulse * 0.4).fill(0x334155).stroke({ color: 0x38bdf8, width: b.powered ? 1.5 : 0.8 });
-        // Steel rigging bumper + curved 5-box line-array hang
-        g.rect(sp.x - 9, sp.y - roofZ + 4, 18, 2.5).fill(0x94a3b8);
-        for (let k = 0; k < 5; k++) {
-          const hy = roofZ - 8 - k * 5.0;
-          g.roundRect(sp.x - 7.5 + k * 0.75, sp.y - hy, 15, 4.2, 1.2).fill(0x0f172a).stroke({ color: 0x64748b, width: 0.9 });
-        }
-        if (b.powered && beat > 0.25) {
-          this.fxGfx.circle(sp.x, sp.y - deckH - 12, 12 + beat * 16).stroke({ color: 0x38bdf8, width: 2, alpha: beat * 0.65 });
+      if (cfg.hasSpeakers) {
+        const spPulse = beat * 2.5;
+        const leftRight = [
+          { sx: b.gx + 0.04, dir: -1 },
+          { sx: b.gx + b.w - 0.46, dir: 1 }
+        ];
+        for (const { sx, dir } of leftRight) {
+          // Ground sub-bass stack on stage deck
+          this.isoBox(g, sx, b.gy + b.h - 0.52, 0.42, 0.42, 14, 0x1e293b, 0x0f172a, 0x1e293b, deckH);
+          const sp = this.gridToIso(sx + 0.21, b.gy + b.h - 0.1);
+          g.circle(sp.x, sp.y - deckH - 7, 4.2 + spPulse * 0.35).fill(0x1e293b).stroke({ color: b.powered ? 0x38bdf8 : 0x475569, width: 1.4 });
+          // Authentic J-curved banana Line-Array hanging under the front rigging wing!
+          const hangCount = isMain ? 6 : 4;
+          const hangX = sp.x + dir * 3;
+          const hangY = sp.y - roofZ + 7;
+          this.drawLineArrayHang(g, hangX, hangY, dir, hangCount, isMain ? 15 : 12, 4.2, b.powered, beat, t);
         }
       }
+    };
+
+    // Draw stage interior in proper back-to-front order regardless of map rotation!
+    if (viewingFromFront) {
+      drawBackWallAndScreen();
+      drawBand();
+      drawFrontTrussAndPA();
+    } else {
+      drawFrontTrussAndPA();
+      drawBand();
+      drawBackWallAndScreen();
     }
 
-    // 6. Overhead Lattice Truss Beams + Weatherproof Canopy Roof
+    // Overhead Lattice Truss Beams + Weatherproof Canopy Roof
     this.drawTrussBeam(g, b.gx + 0.18, b.gy + b.h - 0.18, b.gx + b.w - 0.18, b.gy + b.h - 0.18, roofZ - 2, 7);
     this.drawTrussBeam(g, b.gx + 0.18, b.gy + 0.18, b.gx + 0.18, b.gy + b.h - 0.18, roofZ - 2, 7);
     this.drawTrussBeam(g, b.gx + b.w - 0.18, b.gy + 0.18, b.gx + b.w - 0.18, b.gy + b.h - 0.18, roofZ - 2, 7);
@@ -1309,7 +1504,6 @@ export class IsometricRenderer {
       g.moveTo(peak.x, peak.y).lineTo(peak.x, peak.y - 13).stroke({ color: 0xffffff, width: 2 });
       g.poly([peak.x, peak.y - 13, peak.x + 12, peak.y - 10, peak.x, peak.y - 7]).fill(0xfacc15);
     } else if (isMain) {
-      // Iconic Orange/Red Festival Main Stage canopy with warm trim!
       this.isoBox(g, b.gx + 0.04, b.gy + 0.04, b.w - 0.08, b.h - 0.08, 7, 0x1e293b, 0xf97316, 0xea580c, roofZ + 4);
       const peak = this.isoPyramid(g, b.gx + 0.04, b.gy + 0.04, b.w - 0.08, b.h - 0.08, roofZ + 11, 22, 0xf97316, 0xea580c, 0xc2410c, 0x9a3412, 0xfef08a);
       g.moveTo(peak.x, peak.y).lineTo(peak.x, peak.y - 10).stroke({ color: 0xfacc15, width: 2.2 });
@@ -1318,7 +1512,7 @@ export class IsometricRenderer {
       this.isoPyramid(g, b.gx + 0.05, b.gy + 0.05, b.w - 0.1, b.h - 0.1, roofZ + 10, 14, 0x38bdf8, 0x0284c7, 0x0369a1, 0x075985, 0xffffff);
     }
 
-    // 7. Volumetric Moving-Head Stage Spotlights!
+    // Volumetric Moving-Head Stage Spotlights!
     if (cfg.hasLights && b.powered) {
       const palette = LIGHT_THEMES[cfg.lightTheme % LIGHT_THEMES.length].colors;
       const beamCount = isMain ? 5 : 3;
@@ -1339,19 +1533,94 @@ export class IsometricRenderer {
     }
   }
 
+  /**
+   * 100% Rotation-Safe Backstage Production Compound!
+   * Grounded asphalt yard + painted yellow tour-bus bay + strictly non-overlapping sub-objects
+   * (VIP Artist Tent, Flight Cases, Crew Patio Umbrella, Rock Tour Coach Bus) sorted back-to-front in view-space!
+   */
   drawBackstage(b, night) {
     const g = this.worldGfx;
-    this.drawContactShadow(g, b.gx + 0.06, b.gy + 0.06, b.w - 0.12, b.h - 0.12, 6, 5, 0.22);
-    // VIP Artist Pavilion Tent
-    this.isoBox(g, b.gx + 0.1, b.gy + 0.12, 1.32, 1.32, 18, 0xf8fafc, 0xe2e8f0, 0xcbd5e1, 0);
-    this.isoPyramid(g, b.gx + 0.08, b.gy + 0.1, 1.36, 1.36, 18, 23, 0x0284c7, 0x0369a1, 0x38bdf8, 0x075985, 0xffffff);
+    const wide = b.w >= b.h; // 3x2 vs 2x3
 
-    // Stacked aluminum-edged touring road flight cases
-    this.isoBox(g, b.gx + 0.15, b.gy + 1.52, 0.46, 0.36, 8, 0x334155, 0x1e293b, 0x0f172a, 0, 0xe2e8f0);
-    this.isoBox(g, b.gx + 0.68, b.gy + 1.56, 0.4, 0.32, 6.5, 0x334155, 0x1e293b, 0x0f172a, 0, 0xe2e8f0);
+    // 1. Grounded backstage compound pad strictly inside footprint
+    const padCol = lerpHex(0x475569, 0x1e293b, night);
+    this.drawDiamond(g, b.gx + 0.03, b.gy + 0.03, b.w - 0.06, b.h - 0.06, padCol, 0.94, 0x94a3b8, 1.2, 1);
 
-    // Detailed Rock Tour Coach Bus parked right beside the VIP tent
-    this.drawCoachBus(b.gx + b.w - 0.72, b.gy + b.h * 0.52, 0x0284c7, night, b.h >= b.w);
+    // Painted yellow tour-bus parking bay lines strictly inside compound
+    const bay = wide
+      ? { gx: b.gx + 1.92, gy: b.gy + 0.1, w: 0.98, h: 1.8 }
+      : { gx: b.gx + 0.1, gy: b.gy + 1.92, w: 1.8, h: 0.98 };
+    this.drawDiamond(g, bay.gx, bay.gy, bay.w, bay.h, lerpHex(0x334155, 0x0f172a, night), 0.75, 0xfacc15, 1.4, 1.2);
+
+    // 2. Define all 5 non-overlapping sub-objects strictly inside [b.gx..b.gx+b.w] x [b.gy..b.gy+b.h]
+    const tent = wide
+      ? { gx: b.gx + 0.1, gy: b.gy + 0.12, w: 1.26, h: 1.22 }
+      : { gx: b.gx + 0.12, gy: b.gy + 0.1, w: 1.22, h: 1.26 };
+
+    const fc1 = wide
+      ? { gx: b.gx + 0.16, gy: b.gy + 1.48, w: 0.46, h: 0.36 }
+      : { gx: b.gx + 1.48, gy: b.gy + 0.16, w: 0.36, h: 0.46 };
+
+    const fc2 = wide
+      ? { gx: b.gx + 0.74, gy: b.gy + 1.5, w: 0.44, h: 0.34 }
+      : { gx: b.gx + 1.5, gy: b.gy + 0.74, w: 0.34, h: 0.44 };
+
+    const patio = wide
+      ? { gx: b.gx + 1.44, gy: b.gy + 0.3, w: 0.38, h: 0.38 }
+      : { gx: b.gx + 0.3, gy: b.gy + 1.44, w: 0.38, h: 0.38 };
+
+    const bus = wide
+      ? { gx: b.gx + 1.98, gy: b.gy + 0.14, w: 0.86, h: 1.72, vertical: true }
+      : { gx: b.gx + 0.14, gy: b.gy + 1.98, w: 1.72, h: 0.86, vertical: false };
+
+    const parts = [
+      {
+        ...tent,
+        draw: () => {
+          this.drawContactShadow(g, tent.gx, tent.gy, tent.w, tent.h, 5, 4, 0.24);
+          this.isoBox(g, tent.gx, tent.gy, tent.w, tent.h, 17, 0xf8fafc, 0xe2e8f0, 0xcbd5e1, 1);
+          this.isoPyramid(g, tent.gx - 0.02, tent.gy - 0.02, tent.w + 0.04, tent.h + 0.04, 18, 22, 0x0284c7, 0x0369a1, 0x38bdf8, 0x075985, 0xffffff);
+          // VIP star emblem on roof peak
+          const pc = this.gridToIso(tent.gx + tent.w * 0.5, tent.gy + tent.h * 0.5);
+          g.circle(pc.x, pc.y - 40, 3.2).fill(0xfacc15).stroke({ color: 0xffffff, width: 1 });
+          if (night > 0.35) {
+            this.lightGfx.circle(pc.x, pc.y - 12, 22).fill({ color: 0xfef08a, alpha: 0.2 * night });
+          }
+        }
+      },
+      {
+        ...fc1,
+        draw: () => {
+          this.isoBox(g, fc1.gx, fc1.gy, fc1.w, fc1.h, 8.5, 0x334155, 0x1e293b, 0x0f172a, 1, 0xe2e8f0);
+        }
+      },
+      {
+        ...fc2,
+        draw: () => {
+          this.isoBox(g, fc2.gx, fc2.gy, fc2.w, fc2.h, 6.5, 0x475569, 0x1e293b, 0x0f172a, 1, 0xfacc15);
+        }
+      },
+      {
+        ...patio,
+        draw: () => {
+          const c = this.gridToIso(patio.gx + patio.w * 0.5, patio.gy + patio.h * 0.5);
+          g.ellipse(c.x, c.y, 7, 3.5).fill(0xf8fafc).stroke({ color: 0x64748b, width: 1 });
+          g.moveTo(c.x, c.y).lineTo(c.x, c.y - 15).stroke({ color: 0xcbd5e1, width: 2 });
+          g.poly([c.x - 10, c.y - 13, c.x + 10, c.y - 13, c.x, c.y - 20]).fill(0xf97316).stroke({ color: 0xffffff, width: 1 });
+        }
+      },
+      {
+        ...bus,
+        draw: () => {
+          this.drawCoachBusRect(bus.gx, bus.gy, bus.w, bus.h, 0x0284c7, night, bus.vertical, false);
+        }
+      }
+    ];
+
+    // 3. Draw strictly back-to-front in CURRENT rotated view-space so ZERO overlap bugs ever occur!
+    for (const part of this.sortSubParts(parts)) {
+      part.draw();
+    }
   }
 
   drawFOH(b, night, t) {
@@ -1391,37 +1660,67 @@ export class IsometricRenderer {
       if (night > 0.3) this.lightGfx.circle(c.x, c.y - 27, 28).fill({ color: 0x38bdf8, alpha: 0.24 });
     }
 
-    // Taut orange/white FOH festival canopy roof
     this.isoPyramid(g, b.gx + 0.06, b.gy + 0.06, 1.88, 1.88, 40, 19, 0xf97316, 0xea580c, 0xfb923c, 0xc2410c, 0xffffff);
   }
 
-  drawSpeakerTower(b, t) {
+  /**
+   * Authentic Pro Festival Line-Array Delay / PA Tower!
+   * Steel X-outrigger ballast frame + twin stacked floor subwoofers + offset truss mast +
+   * horizontal cantilevered jib boom + 6-cabinet J-curved banana line-array!
+   */
+  drawSpeakerTower(b, night, t) {
     const g = this.worldGfx;
-    const beat = b.powered ? this.audio.beatEnergy : 0;
-    this.drawContactShadow(g, b.gx + 0.1, b.gy + 0.1, 0.8, 0.8, 5, 4, 0.25);
-    this.isoBox(g, b.gx + 0.12, b.gy + 0.12, 0.76, 0.76, 6.5, 0x94a3b8, 0x64748b, 0x475569, 0);
-    this.drawTrussColumn(g, b.gx + 0.5, b.gy + 0.5, 6.5, 46, 4.2);
+    const active = b.powered && b.signaled;
+    const beat = active ? this.audio.beatEnergy : 0;
 
-    const c = this.gridToIso(b.gx + 0.5, b.gy + 0.5);
-    g.rect(c.x - 12, c.y - 54, 24, 3).fill(0xcbd5e1);
-    for (let k = 0; k < 5; k++) {
-      g.roundRect(c.x - 10 + k * 0.7, c.y - 50 + k * 5.2, 20, 4.4, 1.4)
-        .fill(0x0f172a).stroke({ color: b.powered ? 0x38bdf8 : 0x475569, width: 1.1 });
-    }
-    if (b.powered && beat > 0.25) {
-      this.fxGfx.circle(c.x, c.y - 38, 12 + beat * 18).stroke({ color: 0x38bdf8, width: 2, alpha: beat * 0.7 });
+    this.drawContactShadow(g, b.gx + 0.06, b.gy + 0.06, 0.88, 0.88, 6, 5, 0.26);
+
+    // Steel X-outrigger ballast base + concrete blocks
+    this.drawDiamond(g, b.gx + 0.08, b.gy + 0.08, 0.84, 0.84, 0x334155, 0.95, 0x0f172a, 1.3, 1);
+    this.isoBox(g, b.gx + 0.14, b.gy + 0.14, 0.72, 0.72, 4.5, 0x94a3b8, 0x64748b, 0x475569, 1);
+
+    // Twin stacked floor subwoofers at the base with pulsing circular woofer grilles
+    this.isoBox(g, b.gx + 0.26, b.gy + 0.42, 0.48, 0.42, 11, 0x1e293b, 0x0f172a, 0x1e293b, 5.5, 0x475569);
+    const subP = this.gridToIso(b.gx + 0.5, b.gy + 0.82);
+    g.circle(subP.x - 4, subP.y - 10, 3.2 + beat * 0.9).fill(0x1e293b).stroke({ color: active ? 0x38bdf8 : 0x64748b, width: 1.2 });
+    g.circle(subP.x + 4, subP.y - 10, 3.2 + beat * 0.9).fill(0x1e293b).stroke({ color: active ? 0x38bdf8 : 0x64748b, width: 1.2 });
+
+    // Tall aluminum lattice PA mast slightly behind center so the J-array hangs cleanly forward
+    const mastX = b.gx + 0.32;
+    const mastY = b.gy + 0.32;
+    const mastH = 56;
+    this.drawTrussColumn(g, mastX, mastY, 5.5, mastH, 3.8);
+
+    const mastTop = this.gridToIso(mastX, mastY);
+    const topY = mastTop.y - 5.5 - mastH;
+
+    // Facing direction reacts cleanly to building rotation + map rotation!
+    const effRot = (b.rot + this.camRot) % 4;
+    const dirX = (effRot === 1 || effRot === 2) ? -1 : 1;
+
+    // Cantilevered horizontal rigging jib boom + diagonal strut + black chain hoist motor
+    const jibEndX = mastTop.x + dirX * 16;
+    const jibY = topY + 2;
+    g.moveTo(mastTop.x - dirX * 4, jibY).lineTo(jibEndX, jibY).stroke({ color: 0xe2e8f0, width: 3.4, cap: 'round' });
+    g.moveTo(mastTop.x, jibY + 13).lineTo(mastTop.x + dirX * 11, jibY).stroke({ color: 0x94a3b8, width: 2.0 });
+    g.roundRect(mastTop.x + dirX * 2 - 3, jibY - 3, 6, 5, 1).fill(0x1e293b).stroke({ color: 0xfacc15, width: 0.9 });
+
+    // Suspended 6-box J-curved banana Line-Array hanging cleanly clear of the mast!
+    this.drawLineArrayHang(g, jibEndX - dirX * 2, jibY + 6, dirX, 6, 15.5, 4.1, active, beat, t);
+
+    if (active && night > 0.3) {
+      this.lightGfx.circle(jibEndX, jibY + 18, 22).fill({ color: 0x38bdf8, alpha: 0.16 * night });
     }
   }
 
   /**
-   * Standalone LED Storskærm Tower — SYNCS with nearest stage's chosen screenMode & lightTheme
-   * and renders strictly inside the visible front bezel at EVERY map rotation!
+   * Standalone LED Storskærm Tower — SYNCS via blue Lydkabel with its connected stage!
+   * Without a blue Lydkabel, displays TV SMPTE Color Test Bars until connected!
    */
   drawScreenTower(b, night, t) {
     const g = this.worldGfx;
     this.drawContactShadow(g, b.gx + 0.08, b.gy + 0.18, b.w - 0.16, b.h - 0.36, 6, 5, 0.25);
 
-    // Concrete ballast base + twin aluminum truss support legs
     this.isoBox(g, b.gx + 0.08, b.gy + 0.2, b.w - 0.16, b.h - 0.4, 6, 0x94a3b8, 0x64748b, 0x475569, 0);
     if (b.w >= b.h) {
       this.drawTrussColumn(g, b.gx + b.w * 0.26, b.gy + b.h * 0.5, 6, 22, 3.2);
@@ -1431,7 +1730,6 @@ export class IsometricRenderer {
       this.drawTrussColumn(g, b.gx + b.w * 0.5, b.gy + b.h * 0.74, 6, 22, 3.2);
     }
 
-    // Thick 3D weatherproof LED cabinet housing
     const cabX = b.gx + (b.w >= b.h ? 0.05 : 0.22);
     const cabY = b.gy + (b.w >= b.h ? 0.22 : 0.05);
     const cabW = b.w - (b.w >= b.h ? 0.1 : 0.44);
@@ -1440,19 +1738,18 @@ export class IsometricRenderer {
     const scrH = 36;
     const box = this.isoBox(g, cabX, cabY, cabW, cabH, scrH, 0x1e293b, 0x0f172a, 0x090d16, zBot, 0x64748b);
 
-    // Sync screenMode & color palette from nearest stage!
     const syncedStage = this.findSyncedStage(b);
+    const hasLiveSignal = !!(b.signaled && syncedStage);
     const screenMode = syncedStage?.stageConfig ? syncedStage.stageConfig.screenMode : 0;
     const lightIdx = syncedStage?.stageConfig ? syncedStage.stageConfig.lightTheme : 0;
     const palette = LIGHT_THEMES[lightIdx % LIGHT_THEMES.length].colors;
-    const beat = b.powered ? this.audio.beatEnergy : 0;
+    const beat = (b.powered && hasLiveSignal) ? this.audio.beatEnergy : 0;
 
-    // Pick the wider camera-facing face (b3->b2 OR b2->b1) so LEDs ALWAYS sit flush inside the screen frame!
     const faceIsLeft = (box.vx1 - box.vx0) >= (box.vy1 - box.vy0);
     const pA = faceIsLeft ? box.b3 : box.b2;
     const pB = faceIsLeft ? box.b2 : box.b1;
 
-    this.drawLedQuad(g, pA, pB, zBot + 1.5, zBot + scrH - 1.5, b.powered, screenMode, palette, t, beat, night);
+    this.drawLedQuad(g, pA, pB, zBot + 1.5, zBot + scrH - 1.5, b.powered, screenMode, palette, t, beat, night, hasLiveSignal);
   }
 
   drawLightTower(b, night, t) {
@@ -1464,50 +1761,140 @@ export class IsometricRenderer {
     g.moveTo(top.x - 15, top.y - 60).lineTo(top.x + 15, top.y - 60).stroke({ color: 0xe2e8f0, width: 3.6 });
 
     const syncedStage = this.findSyncedStage(b);
-    const cols = syncedStage?.stageConfig
+    // Blue Lydkabel unlocks synchronized colorful concert show beams; power-only gives warm-white floodlights!
+    const cols = (b.signaled && syncedStage?.stageConfig)
       ? LIGHT_THEMES[syncedStage.stageConfig.lightTheme % LIGHT_THEMES.length].colors
-      : [0x38bdf8, 0xfacc15, 0xf472b6, 0x4ade80];
+      : [0xfef9c3, 0xfef08a, 0xffffff, 0xfef9c3];
 
     for (let i = 0; i < 4; i++) {
       const fx = top.x - 10.5 + i * 7;
       g.circle(fx, top.y - 58, 3.2).fill(b.powered ? cols[i % cols.length] : 0x334155);
     }
     if (b.powered) {
-      const sweep = Math.sin(t * 2.4 + b.id) * 65;
+      const sweep = b.signaled ? Math.sin(t * 2.4 + b.id) * 65 : Math.sin(t * 0.7 + b.id) * 16;
       const col = cols[b.id % cols.length];
       this.lightGfx.poly([
         top.x - 6, top.y - 58, top.x + 6, top.y - 58,
         top.x + sweep + 36, top.y + 34, top.x + sweep - 36, top.y + 34
-      ]).fill({ color: col, alpha: night > 0.3 ? 0.36 : 0.14 });
+      ]).fill({ color: col, alpha: night > 0.3 ? (b.signaled ? 0.38 : 0.22) : 0.13 });
     }
   }
 
+  /**
+   * Upgraded Festival Main Entrance Portal (rotation-safe at every angle!)
+   * Features non-slip entrance carpet with yellow lane arrows, twin aluminum box-truss towers,
+   * 3 RFID wristband scanner turnstiles, high-vis crew ticket guard, overhead truss bridge,
+   * beveled blue & gold Festival Arch Banner with twinkling marquee bulbs & colorful bunting!
+   */
   drawCheckpoint(b, night, t) {
     const g = this.worldGfx;
-    this.drawTrussColumn(g, b.gx + 0.16, b.gy + 0.16, 0, 36, 3.5);
-    this.drawTrussColumn(g, b.gx + b.w - 0.16, b.gy + b.h - 0.16, 0, 36, 3.5);
-    // Yellow RFID wristband scanner turnstile kiosks
-    this.isoBox(g, b.gx + 0.24, b.gy + 0.24, 0.32, 0.32, 13, 0xfacc15, 0xf59e0b, 0xd97706, 0);
-    this.isoBox(g, b.gx + b.w - 0.56, b.gy + b.h - 0.56, 0.32, 0.32, 13, 0xfacc15, 0xf59e0b, 0xd97706, 0);
-    // Overhead blue festival entrance gantry banner
-    this.isoBox(g, b.gx + 0.04, b.gy + 0.04, b.w - 0.08, b.h - 0.08, 10, 0x0284c7, 0x0369a1, 0x075985, 34, 0xffffff);
+    const horiz = b.w >= b.h; // 2x1 vs 1x2
 
-    // Colorful hanging festival bunting triangles under the arch!
-    const pA = this.gridToIso(b.gx + 0.2, b.gy + 0.2);
-    const pB = this.gridToIso(b.gx + b.w - 0.2, b.gy + b.h - 0.2);
-    const flagCols = [0xfacc15, 0xef4444, 0x4ade80, 0xf472b6, 0x38bdf8];
-    for (let i = 0; i < 5; i++) {
-      const u0 = 0.08 + i * 0.17, u1 = u0 + 0.14;
-      const ax = lerp(pA.x, pB.x, u0), ay = lerp(pA.y, pB.y, u0) - 33;
-      const bx = lerp(pA.x, pB.x, u1), by = lerp(pA.y, pB.y, u1) - 33;
-      g.poly([ax, ay, bx, by, (ax + bx) * 0.5, (ay + by) * 0.5 + 7]).fill(flagCols[i]);
+    // 1. Dark non-slip entrance mat + painted yellow directional entry chevron arrows
+    this.drawDiamond(g, b.gx + 0.04, b.gy + 0.04, b.w - 0.08, b.h - 0.08, lerpHex(0x334155, 0x111827, night), 0.9, 0x64748b, 1.1, 0.8);
+    const arrowSteps = [0.32, 0.68];
+    for (const u of arrowSteps) {
+      const a0 = horiz ? this.gridToIso(b.gx + b.w * u, b.gy + 0.22) : this.gridToIso(b.gx + 0.22, b.gy + b.h * u);
+      const a1 = horiz ? this.gridToIso(b.gx + b.w * u, b.gy + 0.78) : this.gridToIso(b.gx + 0.78, b.gy + b.h * u);
+      g.moveTo(a0.x, a0.y - 1).lineTo(a1.x, a1.y - 1).stroke({ color: 0xfacc15, width: 2.0, alpha: 0.75 });
     }
 
+    // 2. Sub-parts (twin truss towers + 3 RFID turnstiles + high-vis crew guard) sorted back-to-front in view-space!
+    const towerA = horiz ? { gx: b.gx + 0.06, gy: b.gy + 0.34, w: 0.24, h: 0.32 } : { gx: b.gx + 0.34, gy: b.gy + 0.06, w: 0.32, h: 0.24 };
+    const towerB = horiz ? { gx: b.gx + b.w - 0.3, gy: b.gy + 0.34, w: 0.24, h: 0.32 } : { gx: b.gx + 0.34, gy: b.gy + b.h - 0.3, w: 0.32, h: 0.24 };
+
+    const parts = [
+      {
+        ...towerA,
+        draw: () => {
+          this.isoBox(g, towerA.gx, towerA.gy, towerA.w, towerA.h, 5, 0x94a3b8, 0x64748b, 0x475569, 0.8);
+          this.drawTrussColumn(g, towerA.gx + towerA.w * 0.5, towerA.gy + towerA.h * 0.5, 5.5, 36, 3.8);
+        }
+      },
+      {
+        ...towerB,
+        draw: () => {
+          this.isoBox(g, towerB.gx, towerB.gy, towerB.w, towerB.h, 5, 0x94a3b8, 0x64748b, 0x475569, 0.8);
+          this.drawTrussColumn(g, towerB.gx + towerB.w * 0.5, towerB.gy + towerB.h * 0.5, 5.5, 36, 3.8);
+        }
+      }
+    ];
+
+    // 3 yellow RFID wristband scanner kiosks across the entrance lane
+    for (const u of [0.28, 0.5, 0.72]) {
+      const kx = horiz ? b.gx + b.w * u - 0.11 : b.gx + 0.39;
+      const ky = horiz ? b.gy + 0.39 : b.gy + b.h * u - 0.11;
+      parts.push({
+        gx: kx, gy: ky, w: 0.22, h: 0.22,
+        draw: () => {
+          this.isoBox(g, kx, ky, 0.22, 0.22, 12.5, 0xfacc15, 0xf59e0b, 0xd97706, 1);
+          const kp = this.gridToIso(kx + 0.11, ky + 0.11);
+          // Brushed steel turnstile tripod bar + glowing green RFID check LED
+          g.moveTo(kp.x - 5, kp.y - 9).lineTo(kp.x + 5, kp.y - 9).stroke({ color: 0xe2e8f0, width: 1.6 });
+          const ledCol = b.powered ? (Math.sin(t * 5 + u * 8) > -0.3 ? 0x4ade80 : 0x16a34a) : 0x475569;
+          g.circle(kp.x, kp.y - 14, 2.2).fill(ledCol).stroke({ color: 0x0f172a, width: 0.7 });
+        }
+      });
+    }
+
+    // Friendly festival ticket crew volunteer wearing high-vis neon vest beside towerA!
+    const guardPos = horiz ? { gx: b.gx + 0.26, gy: b.gy + 0.74 } : { gx: b.gx + 0.74, gy: b.gy + 0.26 };
+    parts.push({
+      gx: guardPos.gx - 0.1, gy: guardPos.gy - 0.1, w: 0.2, h: 0.2,
+      draw: () => {
+        const gp = this.gridToIso(guardPos.gx, guardPos.gy);
+        g.ellipse(gp.x, gp.y + 1, 4, 2).fill({ color: 0x000000, alpha: 0.25 });
+        g.roundRect(gp.x - 3.6, gp.y - 10, 7.2, 8.5, 2).fill(0xa3e635).stroke({ color: 0x0f172a, width: 0.7 });
+        g.moveTo(gp.x - 3, gp.y - 6.5).lineTo(gp.x + 3, gp.y - 6.5).stroke({ color: 0xffffff, width: 1.3 });
+        g.circle(gp.x, gp.y - 13, 3.2).fill(0xfed7aa);
+        g.ellipse(gp.x, gp.y - 15.2, 3.8, 1.7).fill(0x0284c7);
+      }
+    });
+
+    for (const part of this.sortSubParts(parts)) {
+      part.draw();
+    }
+
+    // 3. Overhead Horizontal Lattice Truss Bridge + Festival Portal Arch Banner
+    const pA = this.gridToIso(towerA.gx + towerA.w * 0.5, towerA.gy + towerA.h * 0.5);
+    const pB = this.gridToIso(towerB.gx + towerB.w * 0.5, towerB.gy + towerB.h * 0.5);
+    this.drawTrussBeam(
+      g,
+      towerA.gx + towerA.w * 0.5, towerA.gy + towerA.h * 0.5,
+      towerB.gx + towerB.w * 0.5, towerB.gy + towerB.h * 0.5,
+      36, 6
+    );
+
+    // Sleek beveled blue & gold Festival Entrance Gantry Banner
+    const banX = horiz ? b.gx + 0.04 : b.gx + 0.26;
+    const banY = horiz ? b.gy + 0.26 : b.gy + 0.04;
+    const banW = horiz ? b.w - 0.08 : 0.48;
+    const banH = horiz ? 0.48 : b.h - 0.08;
+    this.isoBox(g, banX, banY, banW, banH, 10, 0x38bdf8, 0x0284c7, 0x0369a1, 41, 0xfacc15);
+    this.isoBox(g, banX - 0.02, banY - 0.02, banW + 0.04, banH + 0.04, 2.2, 0xfef08a, 0xfacc15, 0xeab308, 51, null);
+
+    // Colorful hanging triangular festival bunting pennants beneath the gantry!
+    const flagCols = [0xfacc15, 0xef4444, 0x4ade80, 0xf472b6, 0x38bdf8, 0xf97316];
+    for (let i = 0; i < 6; i++) {
+      const u0 = 0.08 + i * 0.145, u1 = u0 + 0.125;
+      const ax = lerp(pA.x, pB.x, u0), ay = lerp(pA.y, pB.y, u0) - 36;
+      const bx = lerp(pA.x, pB.x, u1), by = lerp(pA.y, pB.y, u1) - 36;
+      g.poly([ax, ay, bx, by, (ax + bx) * 0.5, (ay + by) * 0.5 + 7.5]).fill(flagCols[i]);
+    }
+
+    // Warm twinkling marquee fairground bulbs along top rim + night entrance glow!
     if (b.powered) {
-      const c = this.gridToIso(b.gx + b.w / 2, b.gy + b.h / 2);
-      const blink = Math.sin(t * 6) > 0 ? 0x4ade80 : 0x15803d;
-      g.circle(c.x, c.y - 40, 4.5).fill(blink).stroke({ color: 0xffffff, width: 1.2 });
-      if (night > 0.3) this.lightGfx.circle(c.x, c.y - 26, 26).fill({ color: 0x38bdf8, alpha: 0.2 });
+      for (let i = 0; i < 6; i++) {
+        const u = 0.08 + (i / 5) * 0.84;
+        const bx = lerp(pA.x, pB.x, u);
+        const by = lerp(pA.y, pB.y, u) - 53.5;
+        const tw = 0.55 + 0.45 * Math.sin(t * 6.5 + i * 1.1);
+        g.circle(bx, by, 2.2).fill({ color: 0xfef08a, alpha: tw });
+      }
+      if (night > 0.25) {
+        const midX = (pA.x + pB.x) * 0.5, midY = (pA.y + pB.y) * 0.5;
+        this.lightGfx.circle(midX, midY - 30, 34).fill({ color: 0x38bdf8, alpha: 0.22 * night });
+      }
     }
   }
 
@@ -1515,10 +1902,14 @@ export class IsometricRenderer {
     const g = this.worldGfx;
     this.drawContactShadow(g, b.gx + 0.06, b.gy + 0.08, 0.88, 0.84, 4, 3, 0.22);
     this.isoBox(g, b.gx + 0.06, b.gy + 0.08, 0.88, 0.84, 3, 0x64748b, 0x475569, 0x334155, 0);
-    const bins = [[0.1, 0x22c55e, 0x15803d], [0.38, 0x38bdf8, 0x0369a1], [0.66, 0xf59e0b, 0xb45309]];
-    for (const [ox, topC, sideC] of bins) {
-      this.isoBox(g, b.gx + ox, b.gy + 0.2, 0.24, 0.55, 13, topC, sideC, sideC, 3);
-      this.isoBox(g, b.gx + ox, b.gy + 0.2, 0.24, 0.28, 4, 0x0f172a, topC, sideC, 16);
+    const bins = [
+      { gx: b.gx + 0.1, gy: b.gy + 0.2, w: 0.24, h: 0.55, topC: 0x22c55e, sideC: 0x15803d },
+      { gx: b.gx + 0.38, gy: b.gy + 0.2, w: 0.24, h: 0.55, topC: 0x38bdf8, sideC: 0x0369a1 },
+      { gx: b.gx + 0.66, gy: b.gy + 0.2, w: 0.24, h: 0.55, topC: 0xf59e0b, sideC: 0xb45309 }
+    ];
+    for (const bin of this.sortSubParts(bins)) {
+      this.isoBox(g, bin.gx, bin.gy, bin.w, bin.h, 13, bin.topC, bin.sideC, bin.sideC, 3);
+      this.isoBox(g, bin.gx, bin.gy, bin.w, 0.28, 4, 0x0f172a, bin.topC, bin.sideC, 16);
     }
     this.isoBox(g, b.gx + 0.08, b.gy + 0.12, 0.84, 0.72, 3, 0x16a34a, 0x15803d, 0x166534, 24, 0xffffff);
   }
@@ -1526,27 +1917,27 @@ export class IsometricRenderer {
   drawFoodStall(b, night, t) {
     const g = this.worldGfx;
     this.drawContactShadow(g, b.gx + 0.06, b.gy + 0.08, b.w - 0.12, b.h - 0.16, 6, 5, 0.24);
-    // Warm timber booth + counter
     this.isoBox(g, b.gx + 0.08, b.gy + 0.12, b.w - 0.16, b.h - 0.24, 11, 0xfef3c7, 0xd97706, 0xb45309, 0);
     this.isoBox(g, b.gx + 0.16, b.gy + 0.18, b.w - 0.32, b.h - 0.36, 10, 0x1e293b, 0x0f172a, 0x1e293b, 11);
 
-    // Classic red & white striped awning
     const stripes = 5;
+    const stripeParts = [];
     for (let i = 0; i < stripes; i++) {
       const col = i % 2 === 0 ? 0xef4444 : 0xffffff;
       const sx = b.w >= b.h ? b.gx + 0.04 + (i / stripes) * (b.w - 0.08) : b.gx + 0.04;
       const sy = b.w >= b.h ? b.gy + 0.04 : b.gy + 0.04 + (i / stripes) * (b.h - 0.08);
       const sw = b.w >= b.h ? (b.w - 0.08) / stripes : b.w - 0.08;
       const sh = b.w >= b.h ? b.h - 0.08 : (b.h - 0.08) / stripes;
-      this.isoBox(g, sx, sy, sw, sh, 6, col, col, lerpHex(col, 0x0f172a, 0.15), 21, null);
+      stripeParts.push({ gx: sx, gy: sy, w: sw, h: sh, col });
+    }
+    for (const sp of this.sortSubParts(stripeParts)) {
+      this.isoBox(g, sp.gx, sp.gy, sp.w, sp.h, 6, sp.col, sp.col, lerpHex(sp.col, 0x0f172a, 0.15), 21, null);
     }
 
-    // Giant ice-cream cone roof sign
     const c = this.gridToIso(b.gx + b.w / 2, b.gy + b.h / 2);
     g.poly([c.x - 5.5, c.y - 34, c.x + 5.5, c.y - 34, c.x, c.y - 25]).fill(0xf59e0b);
     g.circle(c.x, c.y - 37.5, 5.8).fill(0xf9a8d4).stroke({ color: 0xffffff, width: 1 });
 
-    // Warm festoon string lights glowing at dusk!
     if (b.powered) {
       const glow = 0.7 + 0.3 * Math.sin(t * 4 + b.id);
       for (let i = 0; i < 4; i++) {
@@ -1563,30 +1954,33 @@ export class IsometricRenderer {
     const g = this.worldGfx;
     this.drawContactShadow(g, b.gx + 0.06, b.gy + 0.08, b.w - 0.12, b.h - 0.16, 5, 4, 0.22);
     const cols = [0x38bdf8, 0x2dd4bf, 0xfacc15];
+    const stalls = [];
     for (let i = 0; i < 3; i++) {
       const ox = b.w > b.h ? i * 0.62 + 0.08 : 0.15;
       const oy = b.w > b.h ? 0.15 : i * 0.62 + 0.08;
-      this.isoBox(g, b.gx + ox, b.gy + oy, 0.5, 0.5, 20, cols[i], cols[i], lerpHex(cols[i], 0x0f172a, 0.22), 0);
-      this.isoBox(g, b.gx + ox - 0.02, b.gy + oy - 0.02, 0.54, 0.54, 3, 0xffffff, 0xe2e8f0, 0xcbd5e1, 20, 0x64748b);
-      const dp = this.gridToIso(b.gx + ox + 0.25, b.gy + oy + 0.5);
-      g.rect(dp.x - 4, dp.y - 16, 8, 14).stroke({ color: 0x0f172a, width: 1.2, alpha: 0.55 });
+      stalls.push({ gx: b.gx + ox, gy: b.gy + oy, w: 0.5, h: 0.5, col: cols[i] });
+    }
+    for (const st of this.sortSubParts(stalls)) {
+      this.isoBox(g, st.gx, st.gy, st.w, st.h, 20, st.col, st.col, lerpHex(st.col, 0x0f172a, 0.22), 0);
+      this.isoBox(g, st.gx - 0.02, st.gy - 0.02, 0.54, 0.54, 3, 0xffffff, 0xe2e8f0, 0xcbd5e1, 20, 0x64748b);
     }
   }
 
   drawCamping(b, night, t) {
     const g = this.worldGfx;
-    const tents = [[0.18, 0.18, 0xf97316], [1.08, 0.24, 0x38bdf8], [0.54, 1.08, 0x4ade80]];
-    for (const [ox, oy, col] of tents) {
-      this.drawContactShadow(g, b.gx + ox, b.gy + oy, 0.74, 0.74, 4, 3, 0.2);
-      const dark = lerpHex(col, 0x0f172a, 0.28);
-      const mid = lerpHex(col, 0x0f172a, 0.14);
-      this.isoPyramid(g, b.gx + ox, b.gy + oy, 0.74, 0.74, 0, 22, col, dark, mid, dark, 0x0f172a);
-      // Dark zipper doorway triangle
-      const door = this.gridToIso(b.gx + ox + 0.37, b.gy + oy + 0.72);
-      g.poly([door.x - 3.5, door.y, door.x + 3.5, door.y, door.x, door.y - 10]).fill(0x0f172a);
+    const tents = [
+      { gx: b.gx + 0.18, gy: b.gy + 0.18, w: 0.74, h: 0.74, col: 0xf97316 },
+      { gx: b.gx + 1.08, gy: b.gy + 0.24, w: 0.74, h: 0.74, col: 0x38bdf8 },
+      { gx: b.gx + 0.54, gy: b.gy + 1.08, w: 0.74, h: 0.74, col: 0x4ade80 }
+    ];
+    for (const tn of this.sortSubParts(tents)) {
+      this.drawContactShadow(g, tn.gx, tn.gy, tn.w, tn.h, 4, 3, 0.2);
+      const dark = lerpHex(tn.col, 0x0f172a, 0.28);
+      const mid = lerpHex(tn.col, 0x0f172a, 0.14);
+      this.isoPyramid(g, tn.gx, tn.gy, tn.w, tn.h, 0, 22, tn.col, dark, mid, dark, 0x0f172a);
       if (night > 0.35) {
-        const c = this.gridToIso(b.gx + ox + 0.37, b.gy + oy + 0.37);
-        const flicker = 0.2 + 0.06 * Math.sin(t * 6 + ox * 5);
+        const c = this.gridToIso(tn.gx + 0.37, tn.gy + 0.37);
+        const flicker = 0.2 + 0.06 * Math.sin(t * 6 + tn.gx * 5);
         this.lightGfx.circle(c.x, c.y - 7, 14).fill({ color: 0xfef08a, alpha: flicker * night });
       }
     }

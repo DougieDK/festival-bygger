@@ -60,25 +60,25 @@ export const CATALOG = {
     id: 'foh', category: 'stages', kind: 'building',
     name: 'Lyd-tårn', icon: '🎛️', w: 2, h: 2, rotatable: true,
     needsPower: true, providesSignal: true, coverageRadius: 8, voice: 'foh',
-    hint: '🎛️ ➔ 🔵 Kabel ➔ 🏟️'
+    hint: '🎛️ ➔ 🔵 Lydkabel ➔ 🏟️🔊📺 = PRO SHOW!'
   },
   speakers: {
     id: 'speakers', category: 'stages', kind: 'building',
-    name: 'Højttaler', icon: '🔊', w: 1, h: 1, rotatable: false,
-    needsPower: true, coverageRadius: 6, voice: 'speakers',
-    hint: '🔊 Mere lyd over hele pladsen!'
+    name: 'Højttaler', icon: '🔊', w: 1, h: 1, rotatable: true,
+    needsPower: true, needsSignal: true, coverageRadius: 6.5, voice: 'speakers',
+    hint: '🔊 Line-Array: ⚡ + 🔵 fra Scene/Lyd-tårn!'
   },
   screen: {
     id: 'screen', category: 'stages', kind: 'building',
     name: 'Storskærm', icon: '📺', w: 2, h: 1, rotatable: true,
-    needsPower: true, coverageRadius: 5.5, voice: 'screen',
-    hint: '📺 Kæmpe video-skærm!'
+    needsPower: true, needsSignal: true, coverageRadius: 5.5, voice: 'screen',
+    hint: '📺 Storskærm: ⚡ + 🔵 fra Scene = Live video!'
   },
   light_tower: {
     id: 'light_tower', category: 'stages', kind: 'building',
     name: 'Lystårn', icon: '💡', w: 1, h: 1, rotatable: false,
     needsPower: true, coverageRadius: 5.5, voice: 'light_tower',
-    hint: '💡 Spotlights til aften-show!'
+    hint: '💡 Spotlights (🔵 fra Scene = synkron lys-show!)'
   },
 
   // ---- STRØM, VEJE & HEGN ----
@@ -96,7 +96,7 @@ export const CATALOG = {
   signal_cable: {
     id: 'signal_cable', category: 'infra', kind: 'cable', cableType: 'signal',
     name: 'Lydkabel', icon: '🔵', w: 1, h: 1, lineDrag: true,
-    hint: '🎛️ ➔ 🔵 Træk kabel til scener!'
+    hint: '🏟️/🎛️ ➔ 🔵 Træk til Højttaler, Storskærm & Scene!'
   },
   path: {
     id: 'path', category: 'infra', kind: 'tile', tileType: 'path',

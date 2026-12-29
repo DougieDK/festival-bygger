@@ -1,6 +1,6 @@
 {
   "name": "festival-bygger",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "author": "DougieDK",
   "description": "Festival Bygger — Et isometrisk SimCity-inspireret PC-spil til børn, hvor du bygger din egen udendørs festival som tekniker!",
   "main": "electron/main.js",

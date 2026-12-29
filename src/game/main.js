@@ -11,11 +11,16 @@ const sim = new FestivalSimulation(world, audio);
 const renderer = new IsometricRenderer(document.getElementById('pixi-mount'), world, sim, audio);
 
 const COMPASS = ['N', 'Ø', 'S', 'V'];
+const MAX_HISTORY = 40;
 
 let activeCategory = 'stages';
 let activeTool = 'select';
 let activeRot = 0;
 let inspectedStageId = null;
+
+// Undo / Redo snapshot history
+let undoStack = [];
+let redoStack = [];
 
 const keys = new Set();
 let isPanning = false;
@@ -32,10 +37,73 @@ const statGuestsEl = document.getElementById('stat-guests');
 const statHappyEl = document.getElementById('stat-happy');
 const statPowerEl = document.getElementById('stat-power');
 const compassLabelEl = document.getElementById('compass-label');
+const btnUndo = document.getElementById('btn-undo');
+const btnRedo = document.getElementById('btn-redo');
 const welcomeModal = document.getElementById('welcome-modal');
 const guideModal = document.getElementById('guide-modal');
 const stageModal = document.getElementById('stage-modal');
 const saveModal = document.getElementById('save-modal');
+
+// =============================================================================
+// 0. UNDO / REDO HISTORY STACK
+// =============================================================================
+function updateHistoryButtons() {
+  btnUndo.disabled = undoStack.length === 0;
+  btnRedo.disabled = redoStack.length === 0;
+}
+
+function clearHistory() {
+  undoStack = [];
+  redoStack = [];
+  updateHistoryButtons();
+}
+
+function pushUndoSnapshot(beforeSnapshot) {
+  undoStack.push(beforeSnapshot);
+  if (undoStack.length > MAX_HISTORY) undoStack.shift();
+  redoStack = [];
+  updateHistoryButtons();
+}
+
+function restoreSnapshot(snap) {
+  const prevSelected = inspectedStageId;
+  world.deserialize(snap);
+  sim.ejectGuestsFromBlockedTiles();
+  festNameEl.textContent = world.festivalName;
+
+  // Keep stage drawer synced if stage still exists, otherwise close it cleanly
+  if (prevSelected !== null) {
+    const stillThere = world.getBuildingById(prevSelected);
+    if (stillThere && CATALOG[stillThere.type]?.isStage) {
+      renderStageWorkshop();
+    } else {
+      closeStageWorkshop(true);
+    }
+  }
+  updateHistoryButtons();
+}
+
+function performUndo() {
+  if (undoStack.length === 0) return;
+  audio.ensureContext();
+  const current = world.serialize();
+  const prev = undoStack.pop();
+  redoStack.push(current);
+  restoreSnapshot(prev);
+  audio.playRotate();
+  setHint('↩️', 'Fortrudt!');
+}
+
+function performRedo() {
+  if (redoStack.length === 0) return;
+  audio.ensureContext();
+  const current = world.serialize();
+  const next = redoStack.pop();
+  undoStack.push(current);
+  restoreSnapshot(next);
+  audio.playPlace(false);
+  setHint('↪️', 'Gendannet!');
+}
 
 // =============================================================================
 // 1. TOOL & ILLUSTRATED ICON PALETTE
@@ -120,54 +188,72 @@ function computeLineTiles(a, b) {
   return tiles;
 }
 
-function applyToolAt(gx, gy, isDragBatch = false) {
-  if (!world.inBounds(gx, gy)) return;
+/**
+ * Returns true if the world state changed (used to commit clean undo snapshots).
+ */
+function applyToolAt(gx, gy, isDragBatch = false, recordUndo = true) {
+  if (!world.inBounds(gx, gy)) return false;
 
   if (activeTool === 'bulldoze') {
+    const before = recordUndo ? world.serialize() : null;
     const res = world.bulldoze(gx, gy);
     if (res.removed) {
+      if (before) pushUndoSnapshot(before);
       audio.playBulldoze();
       sim.spawnBurstAt(gx + 0.5, gy + 0.5, 10, [0x94a3b8, 0xfef08a, 0xd6d3d1]);
+      if (inspectedStageId && !world.getBuildingById(inspectedStageId)) closeStageWorkshop(true);
+      return true;
     }
-    return;
+    return false;
   }
 
   if (activeTool === 'select') {
     const b = world.getBuildingAt(gx, gy);
     if (!b) {
       renderer.selectedBuildingId = null;
-      return;
+      if (inspectedStageId !== null) closeStageWorkshop(true);
+      return false;
     }
     renderer.selectedBuildingId = b.id;
     const def = CATALOG[b.type];
     if (def.isStage) {
       openStageWorkshop(b);
-    } else if (b.type === 'fireworks') {
-      sim.spawnFireworkRocket(b.gx + 0.5, b.gy + 0.5, 0);
-      sim.spawnFireworkRocket(b.gx + 0.5, b.gy + 0.5, 0.22);
-      sim.addFloatingText(b.gx + 0.5, b.gy + 0.5, '🎆 BOOM!', 0xf472b6);
-    } else if (b.type === 'ferris') {
-      b.ferrisBoost = 1.6;
-      audio.playFanfare();
-      sim.addFloatingText(b.gx + 1.5, b.gy + 1.5, '🎡 WUUHUU!', 0x38bdf8);
-    } else if (b.type === 'checkpoint') {
-      audio.playScannerBeep();
-      sim.addFloatingText(b.gx + 1, b.gy + 0.5, '🎟️ BIP-BIP ✅', 0x4ade80);
-    } else if (b.type === 'generator') {
-      audio.playCableZap();
-      sim.addFloatingText(b.gx + 1, b.gy + 0.5, '⚡ STRØM!', 0xfacc15);
     } else {
-      audio.playPlace(false);
-      sim.addFloatingText(b.gx + b.w / 2, b.gy + b.h / 2, def.icon, 0xffffff);
+      if (inspectedStageId !== null) closeStageWorkshop(true);
+      if (b.type === 'fireworks') {
+        sim.spawnFireworkRocket(b.gx + 0.5, b.gy + 0.5, 0);
+        sim.spawnFireworkRocket(b.gx + 0.5, b.gy + 0.5, 0.22);
+        sim.addFloatingText(b.gx + 0.5, b.gy + 0.5, '🎆 BOOM!', 0xf472b6);
+      } else if (b.type === 'ferris') {
+        b.ferrisBoost = 1.6;
+        audio.playFanfare();
+        sim.addFloatingText(b.gx + 1.5, b.gy + 1.5, '🎡 WUUHUU!', 0x38bdf8);
+      } else if (b.type === 'checkpoint') {
+        audio.playScannerBeep();
+        sim.addFloatingText(b.gx + b.w / 2, b.gy + b.h / 2, '🎟️ BIP-BIP ✅', 0x4ade80);
+      } else if (b.type === 'generator') {
+        audio.playCableZap();
+        sim.addFloatingText(b.gx + b.w / 2, b.gy + b.h / 2, '⚡ STRØM!', 0xfacc15);
+      } else if (b.type === 'speakers' || b.type === 'screen') {
+        audio.playCableZap();
+        const txt = !b.powered ? '⚡ MANGLER STRØM' : !b.signaled ? '🔵 TRÆK LYDKABEL!' : (b.type === 'screen' ? '📺 LIVE VIDEO ✅' : '🔊 LINE-ARRAY ✅');
+        sim.addFloatingText(b.gx + b.w / 2, b.gy + b.h / 2, txt, b.powered && b.signaled ? 0x4ade80 : 0x38bdf8);
+      } else {
+        audio.playPlace(false);
+        sim.addFloatingText(b.gx + b.w / 2, b.gy + b.h / 2, def.icon, 0xffffff);
+      }
     }
-    return;
+    return false;
   }
 
   const def = CATALOG[activeTool];
-  if (!def) return;
+  if (!def) return false;
 
+  const before = recordUndo ? world.serialize() : null;
   const res = world.placeItem(activeTool, gx, gy, activeRot);
-  if (!res.placed) return;
+  if (!res.placed) return false;
+
+  if (before) pushUndoSnapshot(before);
 
   if (res.kind === 'building') {
     sim.ejectGuestsFromBlockedTiles();
@@ -193,35 +279,46 @@ function applyToolAt(gx, gy, isDragBatch = false) {
     if (!isDragBatch) audio.playVoice('power_on');
   } else if (res.newlySignaled && res.newlySignaled.length > 0) {
     audio.playPowerUp();
+    for (const sb of res.newlySignaled) {
+      sim.spawnBurstAt(sb.gx + sb.w / 2, sb.gy + sb.h / 2, 18, [0x38bdf8, 0xffffff, 0x4ade80]);
+      const tag = sb.type === 'screen' ? '📺 LIVE!' : sb.type === 'speakers' ? '🔊 LYD OK!' : '🎛️ PRO LYD!';
+      sim.addFloatingText(sb.gx + sb.w / 2, sb.gy + sb.h / 2, tag, 0x38bdf8);
+    }
     if (!isDragBatch) audio.playVoice('signal_on');
   } else if (!isDragBatch && def.voice) {
     audio.playVoice(def.voice);
   }
+
+  if (inspectedStageId !== null) renderStageWorkshop();
+  return true;
 }
 
 // =============================================================================
-// 3. STAGE WORKSHOP (Always-Live Persistent 3-Stem Lydprøve!)
+// 3. DOCKED RIGHT-SIDE STAGE DRAWER (Watch the stage live while editing!)
 // =============================================================================
 let hoistHoldTimer = null;
 
 function openStageWorkshop(stage) {
   inspectedStageId = stage.id;
+  renderer.selectedBuildingId = stage.id;
   const def = CATALOG[stage.type];
   document.getElementById('ws-stage-title').textContent = `${def.icon} ${def.name.toUpperCase()}`;
   stageModal.classList.remove('hidden');
-  // Focus live 3-stem audio cleanly on this stage while adjusting!
+
+  // Gently frame the stage in the visible left/center area so the right drawer NEVER covers it!
+  renderer.focusStageForDrawer(stage);
+
   if (stage.stageConfig) {
     audio.setSoloStageMix(stage.stageConfig.genre, stage.stageConfig.soundcheckLevels);
   }
   renderStageWorkshop();
 }
 
-function closeStageWorkshop() {
+function closeStageWorkshop(silent = false) {
   stopHoistHold();
   const st = getInspectedStage();
-  // Seamlessly hand back to spatial map audio — keeping the child's EXACT stem mix live on the stage!
   audio.setSoloStageMix(null, null);
-  if (st && st.powered) {
+  if (!silent && st && st.powered) {
     audio.playVoice('soundcheck_ok');
   }
   stageModal.classList.add('hidden');
@@ -239,7 +336,8 @@ function renderStageWorkshop() {
 
   const statusEl = document.getElementById('ws-status-row');
   statusEl.innerHTML = `
-    <span class="ws-pill ${st.powered ? 'ok' : 'warn'}">${st.powered ? '⚡ ✅' : '⚡ ❌ (Generator + 🟡)'}</span>
+    <span class="ws-pill ${st.powered ? 'ok' : 'warn'}">${st.powered ? '⚡ ✅' : '⚡ ❌'}</span>
+    <span class="ws-pill ${st.signaled ? 'ok' : 'warn'}">${st.signaled ? '🎛️🔵 ✅' : '🔵 FOH Tip'}</span>
     <span class="ws-pill ${st.hasBarrierFront ? 'ok' : 'warn'}">${st.hasBarrierFront ? '🚧 ✅' : '🚧 Tip'}</span>
   `;
 
@@ -254,7 +352,7 @@ function renderStageWorkshop() {
     document.getElementById(`val-${stem}`).textContent = `${p}%`;
   });
 
-  // Gear toggles (big icons!)
+  // Gear toggles
   const gearEl = document.getElementById('ws-gear-grid');
   const gears = [
     { key: 'hasSpeakers', icon: '🔊' },
@@ -267,7 +365,7 @@ function renderStageWorkshop() {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = `ws-toggle ${cfg[g.key] ? 'on' : ''}`;
-    btn.innerHTML = `<span style="font-size:26px;">${g.icon}</span><span>${cfg[g.key] ? '✅' : '⭕'}</span>`;
+    btn.innerHTML = `<span style="font-size:21px;">${g.icon}</span><span>${cfg[g.key] ? '✅' : '⭕'}</span>`;
     btn.onclick = () => {
       cfg[g.key] = !cfg[g.key];
       audio.playPlace(false);
@@ -283,7 +381,7 @@ function renderStageWorkshop() {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = `ws-toggle ${cfg.genre === gr.id ? 'active-choice' : ''}`;
-    btn.innerHTML = `<span style="font-size:28px;">${gr.icon}</span><span>${gr.name}</span>`;
+    btn.innerHTML = `<span style="font-size:22px;">${gr.icon}</span><span>${gr.name}</span>`;
     btn.onclick = () => {
       cfg.genre = gr.id;
       audio.setSoloStageMix(cfg.genre, cfg.soundcheckLevels);
@@ -293,7 +391,7 @@ function renderStageWorkshop() {
     genreEl.appendChild(btn);
   }
 
-  // Light theme color swatches (zero reading needed!)
+  // Light theme color swatches
   const lightEl = document.getElementById('ws-light-grid');
   lightEl.innerHTML = '';
   LIGHT_THEMES.forEach((lt, idx) => {
@@ -310,14 +408,14 @@ function renderStageWorkshop() {
     lightEl.appendChild(btn);
   });
 
-  // Screen mode big icon buttons
+  // Screen mode icon buttons
   const scrEl = document.getElementById('ws-screen-grid');
   scrEl.innerHTML = '';
   SCREEN_MODES.forEach((sm, idx) => {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = `ws-toggle ${cfg.screenMode === idx ? 'active-choice' : ''}`;
-    btn.innerHTML = `<span style="font-size:24px;">${sm.icon}</span>`;
+    btn.innerHTML = `<span style="font-size:21px;">${sm.icon}</span>`;
     btn.onclick = () => {
       cfg.screenMode = idx;
       audio.playRotate();
@@ -391,7 +489,7 @@ document.getElementById('btn-ws-firework').addEventListener('click', () => {
     sim.spawnFireworkRocket(st.gx + st.w / 2 + 1, st.gy + st.h / 2, 0.25);
   }
 });
-document.getElementById('btn-close-stage').addEventListener('click', closeStageWorkshop);
+document.getElementById('btn-close-stage').addEventListener('click', () => closeStageWorkshop(false));
 
 // =============================================================================
 // 4. SAVE / LOAD SYSTEM
@@ -432,6 +530,8 @@ async function loadSavedFestival(id) {
   else data = JSON.parse(localStorage.getItem(LS_KEY) || '{}')[id] || null;
 
   if (data && world.deserialize(data)) {
+    closeStageWorkshop(true);
+    clearHistory();
     sim.resetEntities();
     sim.spawnGuestBatch(14, 5, 13.3);
     festNameEl.textContent = world.festivalName;
@@ -523,7 +623,7 @@ function setupInput() {
         dragStartTile = { gx: g.gx, gy: g.gy };
         renderer.previewLine = [dragStartTile];
       } else {
-        applyToolAt(g.gx, g.gy, false);
+        applyToolAt(g.gx, g.gy, false, true);
       }
     }
   });
@@ -557,7 +657,14 @@ function setupInput() {
       isDraggingBuild = false;
       dragStartTile = null;
       renderer.previewLine = [];
-      line.forEach((pt, idx) => applyToolAt(pt.gx, pt.gy, idx > 0));
+
+      // Commit the entire dragged stroke as ONE single undoable step!
+      const before = world.serialize();
+      let changedAny = false;
+      line.forEach((pt, idx) => {
+        if (applyToolAt(pt.gx, pt.gy, idx > 0, false)) changedAny = true;
+      });
+      if (changedAny) pushUndoSnapshot(before);
     }
   });
 
@@ -579,13 +686,27 @@ function setupInput() {
   window.addEventListener('keydown', (e) => {
     if (document.activeElement && document.activeElement.tagName === 'INPUT') return;
     const k = e.key.toLowerCase();
+
+    // Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z for Undo / Redo!
+    if ((e.ctrlKey || e.metaKey) && k === 'z') {
+      e.preventDefault();
+      if (e.shiftKey) performRedo();
+      else performUndo();
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && k === 'y') {
+      e.preventDefault();
+      performRedo();
+      return;
+    }
+
     keys.add(k);
 
     if (k === 'q') doRotateMap(1);
     else if (k === 'e') doRotateMap(-1);
     else if (k === 'r') doRotateBuilding();
     else if (k === 'escape') {
-      if (!stageModal.classList.contains('hidden')) closeStageWorkshop();
+      if (!stageModal.classList.contains('hidden')) closeStageWorkshop(false);
       else if (!guideModal.classList.contains('hidden')) guideModal.classList.add('hidden');
       else if (!saveModal.classList.contains('hidden')) saveModal.classList.add('hidden');
       else selectTool('select');
@@ -603,6 +724,9 @@ function setupInput() {
 // =============================================================================
 // 6. BUTTON WIRING
 // =============================================================================
+btnUndo.onclick = () => performUndo();
+btnRedo.onclick = () => performRedo();
+
 document.getElementById('tool-select').onclick = () => selectTool('select');
 document.getElementById('tool-rotate-map').onclick = () => doRotateMap(1);
 document.getElementById('tool-rotate-item').onclick = () => doRotateBuilding();
@@ -632,6 +756,8 @@ document.getElementById('btn-do-save').onclick = () => saveCurrentFestival(docum
 
 function startPreset(kind) {
   audio.ensureContext();
+  closeStageWorkshop(true);
+  clearHistory();
   if (kind === 'empty') {
     world.resetEmpty();
     world.festivalName = 'Min Festival';
@@ -684,7 +810,7 @@ document.getElementById('btn-fullscreen').onclick = () => {
 };
 
 // =============================================================================
-// 7. MAIN 60 FPS LOOP (With Persistent Stage Stem Mixes!)
+// 7. MAIN 60 FPS LOOP (With Persistent Stage Stem Mixes & Signal-Connected PA!)
 // =============================================================================
 let lastFrame = performance.now();
 let uiTimer = 0;
@@ -702,9 +828,10 @@ function tick(now) {
   sim.update(dt);
 
   // Feed each powered stage's persistent Lydprøve stem mix into spatial music!
+  // Blue Lydkabel-connected Line-Array PA towers extend the stage's sound coverage!
   const camG = renderer.getCameraCenterGrid();
   const stageSources = [];
-  const speakerTowers = world.buildings.filter(b => b.type === 'speakers' && b.powered);
+  const activePaTowers = world.buildings.filter(b => b.type === 'speakers' && b.powered && b.signaled);
 
   for (const b of world.buildings) {
     const def = CATALOG[b.type];
@@ -715,13 +842,13 @@ function tick(now) {
     const isoStage = renderer.gridToIso(cx, cy);
     const isoCam = renderer.gridToIso(camG.fx, camG.fy);
     const pan = (isoStage.x - isoCam.x) / 520;
-    const extraSpeakers = speakerTowers.filter(s => Math.hypot(s.gx - cx, s.gy - cy) < 10).length;
+    const linkedSpeakers = activePaTowers.filter(s => s.linkedStageId === b.id || (!s.linkedStageId && Math.hypot(s.gx - cx, s.gy - cy) < 11)).length;
     stageSources.push({
       genre: b.stageConfig.genre,
       mix: b.stageConfig.soundcheckLevels,
       distTiles: dist,
-      coverage: def.coverageRadius + extraSpeakers * 2.2,
-      boost: (b.signaled ? 1.15 : 0.96) * Math.min(1.15, 0.78 + renderer.cam.zoom * 0.32),
+      coverage: def.coverageRadius + linkedSpeakers * 2.8,
+      boost: (b.signaled ? 1.18 : 0.94) * Math.min(1.15, 0.78 + renderer.cam.zoom * 0.32),
       pan
     });
   }
@@ -743,6 +870,7 @@ function tick(now) {
 async function boot() {
   renderCategories();
   renderPalette();
+  updateHistoryButtons();
   await renderer.init();
   setupInput();
   requestAnimationFrame(tick);
