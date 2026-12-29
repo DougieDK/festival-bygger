@@ -1,12 +1,12 @@
 import { MUSIC_GENRES } from './catalog.js';
 
 /**
- * Studio-quality Web Audio Engine for Festival Bygger:
- * - Loads real FluidSynth GM SoundFont multi-stem festival tracks (../assets/music/*.mp3)
+ * Studio-quality Web Audio Engine for Festival Bygger v1.1:
+ * - Plays 3 sample-locked stems (drums, bass, melody) LIVE on the festival map for each genre!
+ * - Whatever mix the child dials in during Lydprøve (Soundcheck) persists seamlessly as the stage's live music!
  * - True 2D spatial audio panning & distance attenuation per active stage
- * - Synchronized 3-stem Soundcheck mixer (Drums, Bass, Melody)
- * - Natural Danish neural voice playback (../assets/voice/*.mp3) with custom Dad-voice override
- * - Rich Foley-style synthesized SFX (construction clunk, power zap, crane winch, fireworks, truck horn)
+ * - Natural Danish voice playback (../assets/voice/*.mp3) with custom Dad-voice override
+ * - Rich Foley-style synthesized SFX
  */
 export class FestivalAudio {
   constructor() {
@@ -14,7 +14,6 @@ export class FestivalAudio {
     this.masterGain = null;
     this.musicBus = null;
     this.sfxBus = null;
-    this.voiceBus = null;
 
     this.soundEnabled = true;
     this.voiceEnabled = true;
@@ -23,18 +22,14 @@ export class FestivalAudio {
     this.buffers = new Map();
     this.loadingPromises = new Map();
 
-    // Live spatial genre decks: genreId -> { source, gain, panner, started }
+    // Live 3-stem synchronized genre decks:
+    // genreId -> { masterGain, panner, drumsGain, bassGain, melodyGain, bpm }
     this.genreDecks = new Map();
-    this.genreTargets = new Map();
     this.beatEnergy = 0;
 
-    // Soundcheck isolated 3-stem playback
-    this.soundcheckActive = false;
-    this.soundcheckGenre = 'pop';
-    this.soundcheckNodes = null;
-    this.soundcheckLevels = { drums: 0.2, bass: 0.2, melody: 0.2 };
+    // Optional solo focus while editing a stage in Stage Workshop (keeps exact same deck running!)
+    this.soloStageMix = null; // { genre, mix: { drums, bass, melody } }
 
-    // Voice playback control
     this.currentVoiceAudio = null;
     this.lastVoiceKey = '';
     this.lastVoiceTime = 0;
@@ -46,23 +41,18 @@ export class FestivalAudio {
       this.ctx = new AC();
 
       this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.value = 0.85;
+      this.masterGain.gain.value = 0.88;
       this.masterGain.connect(this.ctx.destination);
 
       this.musicBus = this.ctx.createGain();
-      this.musicBus.gain.value = 0.72;
+      this.musicBus.gain.value = 0.82;
       this.musicBus.connect(this.masterGain);
 
       this.sfxBus = this.ctx.createGain();
       this.sfxBus.gain.value = 0.85;
       this.sfxBus.connect(this.masterGain);
 
-      this.voiceBus = this.ctx.createGain();
-      this.voiceBus.gain.value = 1.0;
-      this.voiceBus.connect(this.masterGain);
-
-      // Start preloading studio music in background
-      this.preloadMusic();
+      this.preloadMusicStems();
     }
     if (this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
@@ -91,75 +81,114 @@ export class FestivalAudio {
     return p;
   }
 
-  async preloadMusic() {
+  async preloadMusicStems() {
     const tasks = [];
     for (const g of MUSIC_GENRES) {
-      tasks.push(this.loadBuffer(`../assets/music/${g.id}_full.mp3`));
+      tasks.push(
+        this.loadBuffer(`../assets/music/${g.id}_drums.mp3`),
+        this.loadBuffer(`../assets/music/${g.id}_bass.mp3`),
+        this.loadBuffer(`../assets/music/${g.id}_melody.mp3`)
+      );
     }
     await Promise.all(tasks);
-    this.startSpatialDecks();
+    this.startStemDecks();
   }
 
-  startSpatialDecks() {
+  startStemDecks() {
     if (!this.ctx) return;
+    const startAt = this.ctx.currentTime + 0.06;
+
     for (const g of MUSIC_GENRES) {
       if (this.genreDecks.has(g.id)) continue;
-      const buf = this.buffers.get(`../assets/music/${g.id}_full.mp3`);
-      if (!buf) continue;
+      const dBuf = this.buffers.get(`../assets/music/${g.id}_drums.mp3`);
+      const bBuf = this.buffers.get(`../assets/music/${g.id}_bass.mp3`);
+      const mBuf = this.buffers.get(`../assets/music/${g.id}_melody.mp3`);
+      if (!dBuf && !bBuf && !mBuf) continue;
 
-      const source = this.ctx.createBufferSource();
-      source.buffer = buf;
-      source.loop = true;
-
-      const gain = this.ctx.createGain();
-      gain.gain.value = 0.0001;
+      const masterGain = this.ctx.createGain();
+      masterGain.gain.value = 0.0001;
 
       const panner = this.ctx.createStereoPanner ? this.ctx.createStereoPanner() : null;
       if (panner) {
-        source.connect(gain);
-        gain.connect(panner);
+        masterGain.connect(panner);
         panner.connect(this.musicBus);
       } else {
-        source.connect(gain);
-        gain.connect(this.musicBus);
+        masterGain.connect(this.musicBus);
       }
 
-      source.start(0);
-      this.genreDecks.set(g.id, { source, gain, panner, bpm: g.bpm });
+      const attachStem = (buf) => {
+        const gain = this.ctx.createGain();
+        gain.gain.value = 0.8;
+        gain.connect(masterGain);
+        if (buf) {
+          const src = this.ctx.createBufferSource();
+          src.buffer = buf;
+          src.loop = true;
+          src.connect(gain);
+          src.start(startAt);
+        }
+        return gain;
+      };
+
+      this.genreDecks.set(g.id, {
+        masterGain,
+        panner,
+        drumsGain: attachStem(dBuf),
+        bassGain: attachStem(bBuf),
+        melodyGain: attachStem(mBuf),
+        bpm: g.bpm
+      });
     }
   }
 
+  setSoloStageMix(genre, mix) {
+    this.ensureContext();
+    this.soloStageMix = genre ? { genre, mix } : null;
+  }
+
   /**
-   * Update 2D spatial music volumes & stereo pan based on active stages relative to camera center.
-   * stages: [{ genre, screenDx, screenDy, distTiles, powerBoost }]
+   * Smoothly drives 2D spatial music + each stage's persistent custom Lydprøve mix!
    */
   updateSpatialMusic(stages, timeSec) {
     if (!this.ctx || !this.musicBus) return;
     if (this.genreDecks.size < MUSIC_GENRES.length) {
-      this.startSpatialDecks();
+      this.startStemDecks();
     }
 
-    const active = this.soundEnabled && this.musicEnabled && !this.soundcheckActive;
+    const active = this.soundEnabled && this.musicEnabled;
     const now = this.ctx.currentTime;
 
-    // Pick loudest stage per genre
     const best = new Map();
     if (active) {
-      for (const st of stages) {
-        const radius = st.coverage || 11;
-        const atten = Math.max(0, 1 - st.distTiles / (radius * 1.9));
-        const vol = atten * atten * (st.boost || 1.0);
-        if (vol <= 0.01) continue;
+      if (this.soloStageMix) {
+        // When tuning a stage in the Stage Workshop, focus clearly on THAT stage's live stem mix!
+        best.set(this.soloStageMix.genre, {
+          vol: 0.92,
+          pan: 0,
+          mix: this.soloStageMix.mix
+        });
+      } else {
+        for (const st of stages) {
+          const radius = st.coverage || 11;
+          const atten = Math.max(0, 1 - st.distTiles / (radius * 2.0));
+          const vol = atten * atten * (st.boost || 1.0);
+          if (vol <= 0.01) continue;
 
-        const prev = best.get(st.genre);
-        if (!prev || vol > prev.vol) {
-          best.set(st.genre, { vol: Math.min(0.95, vol), pan: Math.max(-0.85, Math.min(0.85, st.pan || 0)) });
+          const prev = best.get(st.genre);
+          if (!prev || vol > prev.vol) {
+            best.set(st.genre, {
+              vol: Math.min(0.95, vol),
+              pan: Math.max(-0.85, Math.min(0.85, st.pan || 0)),
+              mix: st.mix || { drums: 0.8, bass: 0.8, melody: 0.8 }
+            });
+          }
         }
       }
     }
 
     let maxVol = 0;
     let activeBpm = 120;
+    let activeDrumLevel = 0.8;
     for (const g of MUSIC_GENRES) {
       const deck = this.genreDecks.get(g.id);
       if (!deck) continue;
@@ -167,87 +196,36 @@ export class FestivalAudio {
       const targetVol = target ? target.vol : 0.0001;
       const targetPan = target ? target.pan : 0;
 
-      deck.gain.gain.setTargetAtTime(targetVol, now, 0.14);
+      deck.masterGain.gain.setTargetAtTime(targetVol, now, 0.12);
       if (deck.panner) {
-        deck.panner.pan.setTargetAtTime(targetPan, now, 0.12);
+        deck.panner.pan.setTargetAtTime(targetPan, now, 0.1);
       }
-      if (target && target.vol > maxVol) {
-        maxVol = target.vol;
-        activeBpm = g.bpm;
+      if (target && target.mix) {
+        deck.drumsGain.gain.setTargetAtTime(Math.max(0.0001, target.mix.drums), now, 0.05);
+        deck.bassGain.gain.setTargetAtTime(Math.max(0.0001, target.mix.bass), now, 0.05);
+        deck.melodyGain.gain.setTargetAtTime(Math.max(0.0001, target.mix.melody), now, 0.05);
+        if (target.vol > maxVol) {
+          maxVol = target.vol;
+          activeBpm = g.bpm;
+          activeDrumLevel = Math.max(target.mix.drums, target.mix.bass * 0.8);
+        }
       }
     }
 
-    // Smooth beat energy for bouncing speakers, spotlights, and dancing guests
-    if (maxVol > 0.04 || this.soundcheckActive) {
+    if (maxVol > 0.04) {
       const phase = (timeSec * (activeBpm / 60)) % 1;
-      this.beatEnergy = Math.pow(Math.max(0, 1 - phase * 2.8), 2) * Math.max(0.45, maxVol);
+      this.beatEnergy = Math.pow(Math.max(0, 1 - phase * 2.8), 2) * Math.max(0.3, maxVol * activeDrumLevel);
     } else {
       this.beatEnergy *= 0.9;
     }
   }
 
-  // ---- INTERACTIVE 3-STEM SOUNDCHECK MIXER ----
-  async startSoundcheck(genreId, levels) {
-    this.ensureContext();
-    this.stopSoundcheck();
-    this.soundcheckActive = true;
-    this.soundcheckGenre = genreId;
-    this.soundcheckLevels = { ...levels };
-
-    const [dBuf, bBuf, mBuf] = await Promise.all([
-      this.loadBuffer(`../assets/music/${genreId}_drums.mp3`),
-      this.loadBuffer(`../assets/music/${genreId}_bass.mp3`),
-      this.loadBuffer(`../assets/music/${genreId}_melody.mp3`)
-    ]);
-
-    if (!this.soundcheckActive || !this.ctx) return;
-
-    const startAt = this.ctx.currentTime + 0.05;
-    const makeStem = (buf, lvl) => {
-      if (!buf) return null;
-      const src = this.ctx.createBufferSource();
-      src.buffer = buf;
-      src.loop = true;
-      const gain = this.ctx.createGain();
-      gain.gain.value = this.soundEnabled ? lvl : 0;
-      src.connect(gain);
-      gain.connect(this.musicBus);
-      src.start(startAt);
-      return { src, gain };
-    };
-
-    this.soundcheckNodes = {
-      drums: makeStem(dBuf, levels.drums),
-      bass: makeStem(bBuf, levels.bass),
-      melody: makeStem(mBuf, levels.melody)
-    };
-  }
-
-  setSoundcheckLevel(stem, value) {
-    this.soundcheckLevels[stem] = value;
-    if (!this.soundcheckNodes || !this.soundcheckNodes[stem] || !this.ctx) return;
-    const g = this.soundcheckNodes[stem].gain.gain;
-    g.setTargetAtTime(this.soundEnabled ? value : 0, this.ctx.currentTime, 0.04);
-  }
-
-  stopSoundcheck() {
-    this.soundcheckActive = false;
-    if (this.soundcheckNodes) {
-      for (const node of Object.values(this.soundcheckNodes)) {
-        if (node) {
-          try { node.src.stop(); } catch {}
-        }
-      }
-      this.soundcheckNodes = null;
-    }
-  }
-
-  // ---- NATURAL DANISH NEURAL VOICE (with optional Dad-voice override) ----
+  // ---- NATURAL DANISH VOICE (with optional Dad-voice override) ----
   async playVoice(key, force = false) {
     if (!this.soundEnabled || !this.voiceEnabled || !key) return;
     const now = performance.now();
-    if (!force && key === this.lastVoiceKey && now - this.lastVoiceTime < 8500) return;
-    if (!force && now - this.lastVoiceTime < 2600) return;
+    if (!force && key === this.lastVoiceKey && now - this.lastVoiceTime < 9000) return;
+    if (!force && now - this.lastVoiceTime < 2800) return;
 
     this.lastVoiceKey = key;
     this.lastVoiceTime = now;
@@ -348,7 +326,8 @@ export class FestivalAudio {
   }
 
   playRotate() {
-    this.tone(480, 0.06, 'sine', 0.1, 640, 0);
+    this.tone(420, 0.08, 'sine', 0.11, 680, 0);
+    this.noise(0.09, 1600, 0.06, 0, 1.5);
   }
 
   playCraneWinch(pct) {
@@ -396,7 +375,7 @@ export class FestivalAudio {
   setSoundEnabled(val) {
     this.soundEnabled = val;
     if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(val ? 0.85 : 0.0001, this.ctx.currentTime, 0.05);
+      this.masterGain.gain.setTargetAtTime(val ? 0.88 : 0.0001, this.ctx.currentTime, 0.05);
     }
     if (!val && this.currentVoiceAudio) {
       try { this.currentVoiceAudio.pause(); } catch {}

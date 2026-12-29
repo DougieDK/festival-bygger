@@ -278,11 +278,15 @@ export class FestivalSimulation {
     const targetSky = this.nightMode ? 1 : 0;
     this.skyBlend += (targetSky - this.skyBlend) * Math.min(1, dt * 2.2);
 
-    // Animate cranes & Ferris wheel boost decay
+    // Animate Ferris wheel boost decay & subtle diesel exhaust puffs on generators
     for (const b of this.world.buildings) {
       if (b.ferrisBoost > 0) b.ferrisBoost = Math.max(0, b.ferrisBoost - dt * 0.45);
-      if (b.type === 'crane' && b.craneTarget !== undefined) {
-        b.craneAngle += (b.craneTarget - b.craneAngle) * Math.min(1, dt * 3);
+      if (b.type === 'generator' && Math.random() < dt * 1.4 && this.smokePuffs.length < 40) {
+        this.smokePuffs.push({
+          gx: b.gx + 0.3, gy: b.gy + 0.25, z: 32,
+          vz: 18 + Math.random() * 10, r: 3.5,
+          life: 0.9, maxLife: 0.9, flame: false
+        });
       }
     }
 
@@ -290,15 +294,15 @@ export class FestivalSimulation {
     const hasAttraction = this.world.buildings.some(b => CATALOG[b.type].isStage || b.type === 'ferris' || b.type === 'food' || b.type === 'checkpoint');
     this.busSpawnTimer -= dt;
     if (this.gatesOpen && this.busSpawnTimer <= 0 && this.buses.length < 2) {
-      const busColors = [0xf59e0b, 0x0284c7, 0x10b981, 0xec4899];
+      const busColors = [0xf59e0b, 0x0284c7, 0x10b981, 0xef4444];
       this.buses.push({
-        x: 0.95,
+        x: 0.92,
         y: -3.5,
-        stopY: 14.2,
+        stopY: 13.2,
         stopped: false,
         stopTimer: 2.2,
         dropped: false,
-        speed: 4.5,
+        speed: 4.4,
         color: busColors[Math.floor(Math.random() * busColors.length)]
       });
       this.busSpawnTimer = hasAttraction ? 9.5 : 15;
@@ -310,7 +314,7 @@ export class FestivalSimulation {
         bus.stopped = true;
         bus.y = bus.stopY;
         const dropCount = hasAttraction ? 6 : 2;
-        this.spawnGuestBatch(dropCount, 2.5, 14.3);
+        this.spawnGuestBatch(dropCount, 2.5, 13.3);
         bus.dropped = true;
       } else if (bus.stopped) {
         bus.stopTimer -= dt;
